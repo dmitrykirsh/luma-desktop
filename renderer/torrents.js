@@ -73,9 +73,15 @@ const TRS = { d: null, inf: null, list: null, sort: 'seed', rusOnly: false, toke
 async function renderTorrents(view, route, alive) {
   view.innerHTML = '<div class="empty"><div class="spin" style="margin:0 auto"></div></div>';
   let d;
-  try { d = await info(route.id); } catch { view.innerHTML = '<div class="empty"><h3>Что-то пошло не так</h3>Проверьте интернет и попробуйте ещё раз</div>'; return; }
+  try {
+    d = route.item || (route.id ? await info(route.id) : null);
+    if (!d?.id || !d.name) throw new Error('Missing title');
+  } catch {
+    if (alive()) view.innerHTML = '<div class="empty"><h3>Не удалось открыть раздачи</h3><p>Вернитесь к карточке и попробуйте ещё раз.</p></div>';
+    return;
+  }
   if (!alive()) return;
-  TRS.d = d; TRS.inf = d.info || {}; TRS.list = null; TRS.allResults = null; TRS.sort = 'seed'; TRS.rusOnly = false; TRS.token = Date.now();
+  TRS.d = d; TRS.inf = d.info || {}; TRS.list = null; TRS.allResults = null; TRS.sort = 'seed'; TRS.rusOnly = false; TRS.token++;
   TRS.seasons = (typeof seasonsOf === 'function') ? seasonsOf(d) : [];
   TRS.season = null;
   const st = await trState(true);
@@ -84,7 +90,14 @@ async function renderTorrents(view, route, alive) {
 }
 
 function trHeadHtml(d, inf) {
-  return `<section class="torrent-head catalog-intro"><div class="torrent-poster">${d.poster ? `<img src="${esc(d.poster)}" alt="" onerror="this.remove()">` : `<span aria-hidden="true">${esc((d.name || '?')[0])}</span>`}</div><div class="torrent-head-copy"><div class="catalog-eyebrow">ИСТОЧНИКИ <i></i> ТОРРЕНТЫ</div><h1>${esc(d.name)}</h1>${d.origin_name || inf.name_eng ? `<p class="torrent-original">${esc(d.origin_name || inf.name_eng)}</p>` : ''}<div class="torrent-meta">${[d.year || '', d.kp_rating ? '★ ' + Number(d.kp_rating).toFixed(1) : ''].filter(Boolean).map(esc).join(' · ')}</div><button class="btn ghost torrent-back" id="trBack">← К карточке</button></div></section>`;
+  return `<section class="torrent-head catalog-intro">
+    <div class="torrent-poster">${d.poster ? `<img src="${esc(d.poster)}" alt="">` : `<span aria-hidden="true">${esc((d.name || '?')[0])}</span>`}</div>
+    <div class="torrent-head-copy"><h1>${esc(d.name)}</h1>
+      ${d.origin_name || inf.name_eng ? `<p class="torrent-original">${esc(d.origin_name || inf.name_eng)}</p>` : ''}
+      <div class="torrent-meta">${[d.year || '', d.kp_rating ? '★ ' + Number(d.kp_rating).toFixed(1) : ''].filter(Boolean).map(esc).join(' · ')}</div>
+    </div>
+    <button class="btn ghost torrent-back" id="trBack">${ico('chevl')}К карточке</button>
+  </section>`;
 }
 
 function trPaint(view, st) {
@@ -97,20 +110,16 @@ function trPaint(view, st) {
     view.innerHTML = `${head}<div class="torrent-empty">
       <h3>${needInstall ? 'Торренты ещё не подключены' : 'Сервер торрентов выключен'}</h3>
       <p>${needInstall
-        ? 'Для торрентов нужен TorrServe — небольшой локальный сервер для Windows. Он бесплатный, скачивается прямо из Luma и работает в фоне, пока смотрите.'
-        : 'TorrServe установлен, но его сервер сейчас не отвечает. Запустите его — экран обновится сам.'}</p>
+        ? 'Установите TorrServe, чтобы открывать раздачи в Luma.'
+        : 'Запустите TorrServe, чтобы вернуться к раздачам.'}</p>
       <div class="row-btns">
         ${needInstall ? `<button class="btn primary" id="trInstall">${ico('magnet')}Скачать и установить TorrServe</button>` : `<button class="btn primary" id="trStart">${ico('play')}Запустить TorrServe</button>`}
         <button class="btn ghost" id="trSetup">Настройки</button>
       </div>
-      <p class="hint" id="trMsg" style="margin-top:16px"></p></div>`;
+      <p class="hint" id="trMsg" role="status"></p></div>`;
     $('#trBack',view).onclick = () => back();
-    $('#trInstall') && ($('#trInstall').onclick = () => trDoInstall(view));
-    $('#trStart') && ($('#trStart').onclick = async () => {
-      $('#trMsg').textContent = 'Запускаем…';
-      await window.lift.torrStart();
-      setTimeout(async () => { const s2 = await trState(true); if (TRS.token) trPaint(view, s2); }, 2500);
-    });
+    const setup = $('#trInstall, #trStart', view);
+    setup.onclick = () => trPrepareServer(view, setup, needInstall);
     $('#trSetup').onclick = () => go({ name: 'settings' });
     return;
   }
@@ -119,13 +128,13 @@ function trPaint(view, st) {
   const recent = state.torrRecent?.[String(d.id)];
   const saved = recent && state.progress[torrProgressKey(d.id, recent.hash, recent.fileId)];
   view.innerHTML = `${head}
-    <div class="torrent-section-head"><div><span class="catalog-eyebrow">ПОИСК</span><h2>Раздачи</h2></div><span class="torrent-server">TorrServe подключён</span></div>
+    <div class="torrent-section-head"><h2>Раздачи</h2><span class="torrent-server">TorrServe подключён</span></div>
     ${TRS.seasons.length > 1 ? `<div class="tr-seas">${`<button class="pill ${!TRS.season ? 'on' : ''}" data-seas="">Все сезоны</button>` + TRS.seasons.map((s) => `<button class="pill ${String(TRS.season) === String(s.season) ? 'on' : ''}" data-seas="${esc(String(s.season))}">Сезон ${esc(String(s.season))}</button>`).join('')}</div>` : ''}
     <div class="tr-bar">
       ${recent && /^[a-f0-9]{40}$/i.test(recent.hash || '') ? `<button class="pill on" id="trResume">Продолжить торрент${saved?.t >= 10 ? ' · ' + fmtTime(saved.t) : ''}</button>` : ''}
-      <button class="pill" id="trFind">Искать раздачи</button>
-      <button class="pill" id="trSort">${{ seed: 'По сидам', size: 'По размеру', date: 'По дате' }[TRS.sort]}</button>
-      <button class="pill ${TRS.rusOnly ? 'on' : ''}" id="trRus">${TRS.rusOnly ? 'С русским звуком' : 'Любой звук'}</button>
+      <button class="pill" id="trFind">${ico('search')}Искать раздачи</button>
+      <button class="pill" id="trSort" title="Изменить сортировку">${{ seed: 'По раздающим', size: 'По размеру', date: 'По дате' }[TRS.sort]}</button>
+      <button class="pill ${TRS.rusOnly ? 'on' : ''}" id="trRus" aria-pressed="${TRS.rusOnly}">${TRS.rusOnly ? 'С русским звуком' : 'Любой звук'}</button>
     </div>
     <div id="trList"><div class="empty"><div class="spin" style="margin:0 auto"></div></div></div>`;
   $('#trBack',view).onclick = () => back();
@@ -135,45 +144,72 @@ function trPaint(view, st) {
     const b=$('#trResume'); b.disabled=true;
     try {
       const data=await trApi('/torrents','POST',JSON.stringify({action:'get',hash:recent.hash}));
+      if (!b.isConnected) return;
       const files=trFilesOf(data), file=files.find(x=>String(x.id)===String(recent.fileId));
       if(!file) { toast('Сохранённый файл не найден в TorrServe'); return; }
       trPlayFile({hash:recent.hash,name:data.title || d.name,files,magnet:'magnet:?xt=urn:btih:'+recent.hash},file);
-    } catch { toast('Не удалось открыть сохранённую раздачу'); }
+    } catch { if (b.isConnected) toast('Не удалось открыть сохранённую раздачу'); }
     finally { if(b.isConnected)b.disabled=false; }
   };
-  $('#trSort').onclick = () => { TRS.sort = { seed: 'size', size: 'date', date: 'seed' }[TRS.sort]; $('#trSort').textContent = { seed: 'По сидам', size: 'По размеру', date: 'По дате' }[TRS.sort]; trPaintList(view); };
-  $('#trRus').onclick = () => { TRS.rusOnly = !TRS.rusOnly; $('#trRus').classList.toggle('on', TRS.rusOnly); $('#trRus').textContent = TRS.rusOnly ? 'С русским звуком' : 'Любой звук'; trPaintList(view); };
+  $('#trSort').onclick = () => { TRS.sort = { seed: 'size', size: 'date', date: 'seed' }[TRS.sort]; $('#trSort').textContent = { seed: 'По раздающим', size: 'По размеру', date: 'По дате' }[TRS.sort]; trPaintList(view); };
+  $('#trRus').onclick = () => { TRS.rusOnly = !TRS.rusOnly; $('#trRus').classList.toggle('on', TRS.rusOnly); $('#trRus').setAttribute('aria-pressed', String(TRS.rusOnly)); $('#trRus').textContent = TRS.rusOnly ? 'С русским звуком' : 'Любой звук'; trPaintList(view); };
   trLoad(view);
 }
 
-async function trDoInstall(view) {
-  const msg = $('#trMsg');
-  if (msg) msg.textContent = 'Скачиваем TorrServe… 0%';
-  const off = window.lift.onTorrProgress((s) => { if (msg && s.state === 'downloading') msg.textContent = 'Скачиваем TorrServe… ' + (s.pct || 0) + '%'; });
-  const r = await window.lift.torrInstall();
-  try { off(); } catch {}
-  if (!r || !r.ok) { if (msg) msg.textContent = 'Не скачалось: ' + ((r && r.error) || 'ошибка сети') + '. Попробуйте ещё раз.'; return; }
-  if (msg) msg.textContent = 'Готово. Запускаем сервер…';
-  await window.lift.torrStart();
-  setTimeout(async () => { const s2 = await trState(true); trPaint(view, s2); }, 2500);
+async function trPrepareServer(view, button, install) {
+  const msg = $('#trMsg', view);
+  button.disabled = true;
+  let unsubscribe;
+  try {
+    if (install) {
+      msg.textContent = 'Скачиваем TorrServe… 0%';
+      unsubscribe = window.lift.onTorrProgress(state => {
+        if (msg.isConnected && state.state === 'downloading') msg.textContent = 'Скачиваем TorrServe… ' + (state.pct || 0) + '%';
+      });
+      const result = await window.lift.torrInstall();
+      if (!result?.ok) throw new Error('Не удалось скачать TorrServe. Попробуйте ещё раз.');
+    }
+    if (msg.isConnected) msg.textContent = 'Запускаем TorrServe…';
+    const started = await window.lift.torrStart();
+    if (!started?.ok) throw new Error('Не удалось запустить TorrServe. Попробуйте ещё раз.');
+    if (!msg.isConnected) return;
+    await wait(2500);
+    if (!msg.isConnected) return;
+    const status = await trState(true);
+    if (!status.running) throw new Error('TorrServe пока не отвечает. Попробуйте ещё раз.');
+    if (msg.isConnected) trPaint(view, status);
+  } catch (error) {
+    if (msg.isConnected) msg.textContent = error.message || 'Сервер недоступен. Попробуйте ещё раз.';
+  } finally {
+    unsubscribe?.();
+    if (button.isConnected) button.disabled = false;
+  }
 }
 
 async function trLoad(view) {
-  const t = TRS.token, box = $('#trList'); if (!box) return;
+  const t = ++TRS.token, box = $('#trList', view); if (!box) return;
   box.innerHTML = '<div class="empty"><div class="spin" style="margin:0 auto"></div></div>';
   if (TRS.allResults) { TRS.list = TRS.allResults; trPaintList(view); return; }
+  TRS.list = null;
   const d = TRS.d, inf = TRS.inf;
   const y = d.year || inf.year || '';
   const qs = [...new Set([`${d.name} ${y}`.trim(), `${d.origin_name || ''} ${y}`.trim(), d.name].filter((x) => x.trim().length > 1))];
   let list = null;
+  let failed = false;
   for (const q of qs) {
+    if (!box.isConnected || TRS.token !== t) return;
     try {
       const r = await window.lift.torrSearch(q);
       if (r && r.results && r.results.length) { list = r.results; break; }
-      if (r && r.error) break;
-    } catch {}
+      if (r?.error) { failed = true; break; }
+    } catch { failed = true; break; }
   }
-  if (TRS.token !== t) return;
+  if (!box.isConnected || TRS.token !== t) return;
+  if (failed) {
+    box.innerHTML = '<div class="empty"><h3>Поиск раздач временно недоступен</h3><button class="btn ghost" type="button" data-tr-retry>Повторить</button></div>';
+    $('[data-tr-retry]', box).onclick = () => trLoad(view);
+    return;
+  }
   TRS.allResults = list || []; TRS.list = TRS.allResults;
   trPaintList(view);
 }
@@ -190,12 +226,12 @@ function trPaintList(view) {
     const hint = TRS.season || TRS.rusOnly ? 'Попробуйте другой сезон или отключите фильтр русского звука.' : 'Попробуйте обновить поиск или изменить название.';
     box.innerHTML = `<div class="empty"><h3>Раздач не нашлось</h3>${hint}</div>`; return;
   }
-  box.innerHTML = `<div class="hint" style="margin:4px 0 10px">Раздач: ${list.length}</div>` + list.map((x, i) => {
-    const b = trBadges(x.Title), seed = x.Seeders || 0, peers = x.Peers || 0;
+  box.innerHTML = `<div class="hint tr-count" role="status">Раздач: ${list.length}</div>` + list.map((x, i) => {
+    const b = trBadges(x.Title), seed = Number(x.Seeders) || 0, peers = Number(x.Peers) || 0;
     return `<button class="tr-row" data-i="${i}">
       <span class="tr-main"><b>${esc(x.Title)}</b>
         <span class="tr-badges">${b.tech.map((t2) => `<i>${trBadgeIcon(t2)}<span>${esc(t2)}</span></i>`).join('')}${b.dub.map((t2) => `<i class="dub">${trBadgeIcon(t2)}<span>${esc(t2)}</span></i>`).join('')}</span></span>
-      <span class="tr-side"><i class="${seed >= 50 ? 'hi' : seed >= 10 ? 'mid' : 'lo'}">▲ ${seed}</i><i>▼ ${peers}</i><i>${trGb(x.Size)}</i><small>${esc(String(x.Tracker || '').split(',')[0].trim())}${x.PublishDate ? ' · ' + trDate(x.PublishDate) : ''}</small></span></button>`;
+      <span class="tr-side"><i class="${seed >= 50 ? 'hi' : seed >= 10 ? 'mid' : 'lo'}" title="Раздают: ${seed}">↑ ${seed}</i><i title="Скачивают: ${peers}">↓ ${peers}</i><i>${trGb(x.Size)}</i><small>${esc(String(x.Tracker || '').split(',')[0].trim())}${x.PublishDate ? ' · ' + trDate(x.PublishDate) : ''}</small></span></button>`;
   }).join('');
   $$('.tr-row', box).forEach((el) => (el.onclick = () => { const x = list[+el.dataset.i]; if (x) trAdd(view, x); }));
 }
@@ -203,14 +239,17 @@ function trPaintList(view) {
 /* ---------- добавление в TorrServe и ожидание метаданных ---------- */
 async function trAdd(view, x) {
   const t = ++TRS.adding;
-  const setMsg = (s) => { const m = $('#trWaitMsg'); if (m && TRS.adding === t) m.textContent = s; };
-  const box = $('#trList');
+  const box = $('#trList', view);
+  $('#trWait', box)?.remove();
   box.insertAdjacentHTML('afterbegin', `<div class="tr-wait" id="trWait"><div class="spin"></div><span id="trWaitMsg">Соединяемся с TorrServe…</span></div>`);
+  const loading = $('#trWait', box);
+  const active = () => loading.isConnected && TRS.adding === t;
+  const setMsg = message => { $('#trWaitMsg', loading).textContent = message; };
   try {
     const link = x.MagnetUri || x.Link;
     setMsg('Соединяемся с TorrServe…');
     const added = await trApi('/torrents', 'POST', JSON.stringify({ action: 'add', link, save_to_db: true, title: x.Title.slice(0, 120) }));
-    if (TRS.adding !== t) return;
+    if (!active()) return;
     const hash = added.hash || added.Hash;
     if (!hash) throw new Error('no hash');
     const info2 = { hash, name: added.name || added.title || x.Title, files: trFilesOf(added), magnet: link };
@@ -218,15 +257,18 @@ async function trAdd(view, x) {
     for (let i = 0; !info2.files.length && i < 45; i++) {
       setMsg('Загружаем сведения о раздаче… ' + (i ? i * 2 + ' с' : 'подключаемся к пирам'));
       await new Promise((r) => setTimeout(r, 2000));
+      if (!active()) return;
       try { const got = await trApi('/torrents', 'POST', JSON.stringify({ action: 'get', hash })); info2.files = trFilesOf(got); info2.name = got.name || info2.name; } catch {}
-      if (TRS.adding !== t) return;
+      if (!active()) return;
     }
     if (!info2.files.length) throw new Error('не удалось получить сведения о раздаче');
-    $('#trWait')?.remove();
+    loading.remove();
     trPickFile(view, info2);
   } catch (e) {
-    $('#trWait')?.remove();
-    toast('Не удалось добавить раздачу: ' + (e.message || 'ошибка'));
+    if (active()) {
+      loading.remove();
+      toast('Не удалось добавить раздачу: ' + (e.message || 'ошибка'));
+    }
   }
 }
 function trFilesOf(entry) {
@@ -292,44 +334,44 @@ function trPickFile(view, info) {
   const heading = $('.torrent-section-head h2', view);
   if (heading) heading.textContent = 'Файлы раздачи';
   let html = `<div class="tf-panel">
-    <div class="tf-ptext"><span class="catalog-eyebrow">ВЫБОР ДЛЯ ПРОСМОТРА</span><h3>Выберите файл</h3>
+    <div class="tf-ptext">
     <p>${files.length} ${plural(files.length,'файл','файла','файлов')} · ${esc(info.name)}</p></div>
-    <button class="btn ghost" id="trCancelPick">← К раздачам</button></div>`;
+    <button class="btn ghost" id="trCancelPick">${ico('chevl')}К раздачам</button></div>`;
   if (eps.size > 0) {
     for (const [k, arr] of eps) html += `<div class="tf-sec">${k === 'S0' ? 'Без сезона' : 'Сезон ' + (+k.slice(1))}</div>` +
       arr.map(rowHtml).join('');
     const rest = ordered.filter((f) => !trEpNum(f.path));
     if (rest.length) html += '<div class="tf-sec">Остальное</div>' + rest.map(rowHtml).join('');
   } else {
-    html += '<div class="tf-sec">Файлы раздачи</div>' + ordered.map(rowHtml).join('');
+    html += ordered.map(rowHtml).join('');
   }
   box.innerHTML = html;
   $('#trCancelPick').onclick = () => { bars.forEach(el => { el.hidden = false; }); if (heading) heading.textContent = 'Раздачи'; trPaintList(view); $('#trFind', view)?.focus({preventScroll:true}); };
   $$('.tf-row[data-fid]', box).forEach((el) => (el.onclick = () => { const f = files.find((q) => String(q.id) === String(el.dataset.fid)); if (f) trPlayFile(info, f); }));
 }
-function trPlayFile(info, f) {
-  if (!TRS.d) TRS.d = { id: -1, type: 1, name: info.name };
+function trPlayFile(info, f, title = TRS.d || { id: -1, type: 1, name: info.name }) {
   const fname = (f.path || info.name).split('/').pop();
   const url = 'http://127.0.0.1:8090/stream/' + encodeURIComponent(fname) +
     '?link=' + encodeURIComponent(info.magnet) + '&index=' + encodeURIComponent(f.id) + '&play';
   // контекст серий: движок плеера покажет карточку «следующая серия» и переключит эпизоды
   const ordered = trOrderedFiles(info.files.length ? info.files : [f]);
   const idx = Math.max(0, ordered.findIndex((q) => String(q.id) === String(f.id)));
-  window.__torrCtx = { info, files: ordered.map((q) => { const L = trFileLabel(q); return { id: q.id, path: q.path, label: L.title === (q.path || '').split('/').pop() ? L.title : L.title, name: (q.path || '').split('/').pop() }; }), idx };
+  window.__torrCtx = { info, files: ordered.map(q => ({
+    id: q.id, path: q.path, label: trFileLabel(q).title, name: (q.path || '').split('/').pop()
+  })), idx };
   window.__torrPlayAt = (i) => {
-    const q = window.__torrCtx && window.__torrCtx.files[i];
-    if (!q) return false;
-    const full = (window.__torrCtx.info.files || []).find((x) => String(x.id) === String(q.id)) || q;
-    trPlayFile(window.__torrCtx.info, full);
+    const next = ordered[i];
+    if (!next) return false;
+    trPlayFile(info, next, title);
     return true;
   };
   if (/^[a-f0-9]{40}$/i.test(String(info.hash || ''))) {
     state.torrRecent ||= {};
-    state.torrRecent[String(TRS.d.id)] = { hash:info.hash, fileId:f.id };
+    state.torrRecent[String(title.id)] = { hash:info.hash, fileId:f.id };
     persist('torrRecent');
   }
   toast('Открываем торрент…');
-  playTorr(TRS.d, fname, url, f.id, info.hash);
+  playTorr(title, fname, url, f.id, info.hash);
 }
 
 /* ---------- настройки: раздел «Торренты» ---------- */
@@ -342,13 +384,13 @@ async function renderTorrSettings(wrap) {
   const st = await trState(true);
   if (!wrap.isConnected) return;
   const ready = st.installed && st.running;
-  wrap.innerHTML = `<div class="sr"><div class="sr-t"><b>Торренты (TorrServe)</b><small>Фильмы и сериалы из торрент-раздач: Luma ищет раздачи, а качает и играет локальный сервер TorrServe. Он бесплатный и ставится один раз.</small></div>
+  wrap.innerHTML = `<div class="sr"><div class="sr-t"><b>TorrServe</b><small>Локальный сервер для просмотра раздач</small></div>
     <div class="sr-a">
-      <span class="status ${ready ? 'ok' : ''}" id="torrStatus">${ready ? 'Готов' : st.installed ? 'Не запущен' : 'Не установлен'}</span>
+      <span class="status ${ready ? 'ok' : ''}" id="torrStatus">${ready ? 'Подключён' : st.installed ? 'Не запущен' : 'Не установлен'}</span>
       ${ready ? '' : `<button class="btn ${st.installed ? 'ghost' : 'primary'}" id="torrSetupBtn">${st.installed ? 'Запустить' : 'Скачать и установить'}</button>`}
       ${ready ? '<button class="btn ghost" id="torrRecheck">Проверить</button>' : ''}
     </div></div>
-    <p class="hint" id="torrSetupMsg" style="margin-top:10px">${ready ? 'Сервер отвечает. Кнопка «Торренты» есть на страницах фильмов.' : st.installed ? 'Сервер не отвечает: TorrServe установлен, но не запущен.' : 'Сервер потребуется для кнопки «Торренты» в карточках фильмов.'}</p>`;
+    <p class="hint" id="torrSetupMsg" role="status"></p>`;
   const btn = $('#torrSetupBtn');
   if (btn) btn.onclick = async () => {
     const msg = $('#torrSetupMsg');

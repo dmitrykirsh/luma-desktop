@@ -56,10 +56,22 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
     return Number.isInteger(fromDate) && fromDate >= 1900 && fromDate <= 2200 ? fromDate : 0;
   };
 
+  function episodeArtwork(id, episode, images) {
+    const sources = [...new Set(images.filter(url => typeof url === 'string').map(abs).filter(url => /^https:\/\//i.test(url)))].slice(0, 5);
+    return [...new Set(sources.flatMap(source => {
+      const asset = /^https:\/\/api\.animeon\.(?:cloud|co)\/media\/vst\/(?<id>\d+)\/(?<episode>\d+)\/[\w-]+\/(?<frame>\d+)\.webp(?:[?#].*)?$/i.exec(source)?.groups;
+      if (!asset || asset.id !== String(id) || asset.episode !== episode || Number(asset.frame) < 1) return [source];
+      return [source, abs(`/media/anime/screenshot/${id}/${episode}_${Number(asset.frame) - 1}.jpg`)];
+    }))];
+  }
+
   // нормализация полной карточки тайтла в компактный вид для рендерера
   function normalize(c) {
     if (!c || typeof c !== 'object') return null;
     const md = c.material_data || {};
+    const shikimori = String(c.shikimori_id || '');
+    // Screenshot paths use the catalogue identifier, while the API can return a separate record ID.
+    const artworkId = /^\d+$/.test(shikimori) ? shikimori : c.id;
     const tr = c.translations && typeof c.translations === 'object' ? c.translations : {};
     const selfHosted = c.self_hosted && typeof c.self_hosted === 'object' ? c.self_hosted : {};
     const seo = c.use_seo_data && c.seo_data && typeof c.seo_data === 'object' ? c.seo_data : {};
@@ -117,14 +129,17 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
       rating: Number(c.rating) || Number(md.shikimori_rating) || 0,
       kpRating: Number(md.kinopoisk_rating) || 0,
       imdbRating: Number(md.imdb_rating) || 0,
-      shikimori: String(c.shikimori_id || ''),
+      shikimori,
       animeId: String(c.id || ''),
       kp: String(c.kinopoisk_id || ''),
       kodikId: c.kodik_id || '',
       trailer: c.trailer_id || '',
       stills,                 // кадры серий для «живого» фона карточки
       episodeStills: Object.fromEntries(Object.entries(c.episode_screenshots || {}).filter(([ep, images]) => /^\d+$/.test(ep) && Array.isArray(images) && images.length).map(([ep, images]) => [ep, abs(images[0])]).filter(([, url]) => /^https:\/\//i.test(url))),
-      episodeStillAlternatives: Object.fromEntries(Object.entries(c.episode_screenshots || {}).filter(([ep, images]) => /^\d+$/.test(ep) && Array.isArray(images)).map(([ep, images]) => [ep, [...new Set(images.filter(url => typeof url === 'string').map(abs).filter(url => /^https:\/\//i.test(url)))].slice(0, 5)]).filter(([, images]) => images.length)),
+      episodeStillAlternatives: Object.fromEntries(Object.entries(c.episode_screenshots || {})
+        .filter(([ep, images]) => /^\d+$/.test(ep) && Array.isArray(images))
+        .map(([ep, images]) => [ep, episodeArtwork(artworkId, ep, images)])
+        .filter(([, images]) => images.length)),
       episodesAvailable: c.episodes_available || episodes.length,
       episodes,                 // [1,2,…] — объединение серий всех озвучек
       voices,                   // { 'AniDUB': { '1': 'https://kodikplayer.com/…', … } }
@@ -242,15 +257,6 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
       const c = result.collection;
       if (!c) return { error: 'NOT_FOUND' };
       return { slug: c.slug, title: c.title, author: c.owner_username, desc: c.description, count: c.items_count, items: (c.items || []).map((x) => compact(x.anime || {})).filter((x) => x.slug) };
-    } catch { return { error: 'NETWORK' }; }
-  });
-  ipcMain.handle('animeon:comments', async (_e, animeId, page = 1) => {
-    try {
-      const id = String(animeId || '');
-      if (!/^[a-f\d]{24}$/i.test(id)) return { error: 'BAD_ID' };
-      const params = new URLSearchParams({ anime_id: id, page: String(Math.max(1, Math.floor(Number(page) || 1))), limit: '20' });
-      const result = await aget('/api/comments?' + params, 60000);
-      return { comments: (result.comments || []).filter((c) => !c.is_deleted && c.body).map((c) => ({ author: c.author_username || 'Пользователь', body: String(c.body).slice(0, 5000), date: c.created_at, likes: Number(c.likes_count) || 0, replies: Number(c.replies_count) || 0 })), hasMore: (result.comments || []).length >= 20, total: Number(result.total) || 0 };
     } catch { return { error: 'NETWORK' }; }
   });
   ipcMain.handle('animeon:genres',async()=>{try{const r=await aget('/api/anime/filters',3600000);return {items:(Array.isArray(r.genres)?r.genres:[]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim())};}catch{return {items:[],error:'NETWORK'};}});

@@ -1,2 +1,45 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>
-*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;background:#05060a;overflow:hidden;font:600 13px Arial,sans-serif;color:white}video{width:100%;height:100%;object-fit:contain}button{border:0;cursor:pointer;color:white;background:#292b31;border-radius:20px;height:36px;padding:0 15px;font-weight:700}button:hover{background:#ff3366}.controls{position:absolute;left:0;right:0;bottom:0;padding:25px 18px 14px;background:linear-gradient(transparent,rgba(0,0,0,.9));display:flex;gap:12px;align-items:center}.seek{flex:1;accent-color:#ff3366}.vol{width:76px;accent-color:#ff3366}.error{position:absolute;inset:0;display:grid;place-content:center;background:#0b0c10;color:#aaa}.error[hidden]{display:none}</style><script src="vendor/hls.min.js"></script></head><body><video playsinline></video><div class="error" hidden>Не удалось воспроизвести трейлер</div><div class="controls"><button id="toggle" aria-label="Пауза">Ⅱ</button><input class="seek" aria-label="Позиция" type="range" min="0" max="1000" value="0"><span id="time">0:00 / 0:00</span><button id="mute" aria-label="Звук">♫</button><input class="vol" aria-label="Громкость" type="range" min="0" max="100" value="100"><button id="full" aria-label="На весь экран">⛶</button></div><script src="trailer-player.js"></script></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="fonts.css">
+  <style>
+    *{box-sizing:border-box}
+    html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#05060a;color:#f8f9fa;font:500 13px var(--font-body)}
+    video{display:block;width:100%;height:100%;object-fit:contain}
+    .controls{position:absolute;inset:auto 0 0;display:flex;align-items:center;gap:8px;padding:24px 16px 12px;background:linear-gradient(transparent,#0b0c10ef)}
+    button{display:grid;place-items:center;flex:none;width:36px;height:36px;border:1px solid #ffffff19;border-radius:10px;background:#24262d;color:inherit;cursor:pointer}
+    button:hover{background:#383943}
+    button:focus-visible,input:focus-visible{outline:2px solid #ff8daa;outline-offset:2px}
+    button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    svg[hidden]{display:none}
+    input{accent-color:#ff3366}
+    .seek{flex:1;min-width:32px}
+    .vol{width:76px;min-width:36px}
+    #time{font-variant-numeric:tabular-nums;white-space:nowrap}
+    .error{position:absolute;inset:0;display:grid;place-content:center;background:#0b0c10;color:#a9adba}
+    .error[hidden]{display:none}
+  </style>
+  <script src="vendor/hls.min.js"></script>
+</head>
+<body>
+  <svg hidden aria-hidden="true">
+    <symbol id="trailer-play" viewBox="0 0 24 24"><path d="m8 5 12 7-12 7z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="trailer-pause" viewBox="0 0 24 24"><path d="M9 5v14m6-14v14"/></symbol>
+    <symbol id="trailer-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l4 4V5L8 9zM16 8a5.5 5.5 0 0 1 0 8m2-10a8 8 0 0 1 0 12"/></symbol>
+    <symbol id="trailer-mute" viewBox="0 0 24 24"><path d="M4 9v6h4l4 4V5L8 9zM16 10l5 5m0-5-5 5"/></symbol>
+    <symbol id="trailer-fullscreen" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+  </svg>
+  <video playsinline></video>
+  <div class="error" role="status" hidden>Не удалось воспроизвести трейлер</div>
+  <div class="controls">
+    <button id="toggle" type="button" title="Воспроизвести" aria-label="Воспроизвести"><svg aria-hidden="true"><use href="#trailer-play"/></svg></button>
+    <input class="seek" aria-label="Позиция" type="range" min="0" max="1000" value="0">
+    <span id="time">0:00 / 0:00</span>
+    <button id="mute" type="button" title="Выключить звук" aria-label="Выключить звук"><svg aria-hidden="true"><use href="#trailer-volume"/></svg></button>
+    <input class="vol" aria-label="Громкость" type="range" min="0" max="100" value="100">
+    <button id="full" type="button" title="Полный экран" aria-label="Полный экран"><svg aria-hidden="true"><use href="#trailer-fullscreen"/></svg></button>
+  </div>
+  <script src="trailer-player.js"></script>
+</body>
+</html>

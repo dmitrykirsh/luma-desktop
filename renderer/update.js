@@ -8,8 +8,10 @@ function updBanner() {
   document.body.classList.toggle('has-update', updLive());
   if (!updLive() || state.updSkip === s.version) { el.classList.add('hidden'); return; }
   const ready = s.status === 'ready';
-  el.innerHTML = `<div class="ub-ico"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5"/></svg></div><div class="ub-t"><b>${ready ? 'Обновление готово' : 'Доступна новая версия'}</b><span>Luma ${esc(s.version)}${ready ? ' скачана, осталось перезапустить' : ' — можно обновиться'}</span></div>
-    <button class="btn primary" id="ubGo">${ready ? 'Перезапустить' : 'Обновить'}</button><button class="ub-x" id="ubLater" title="Напомнить позже">${ico('x')}</button>`;
+  el.innerHTML = `<div class="ub-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5"/></svg></div>
+    <div class="ub-t" role="status"><b>${ready ? 'Обновление готово' : 'Доступна новая версия'}</b><span>Luma ${esc(s.version)}</span></div>
+    <button class="btn primary" type="button" id="ubGo">${ready ? 'Перезапустить' : 'Обновить'}</button>
+    <button class="ub-x" type="button" id="ubLater" aria-label="Напомнить позже" title="Напомнить позже">${ico('x')}</button>`;
   el.classList.remove('hidden');
   $('#ubGo').onclick = () => (ready ? window.lift.updateInstall() : (go({ name: 'settings' }), window.lift.updateDownload()));
   $('#ubLater').onclick = () => { state.updSkip = s.version; persist('updSkip'); el.classList.add('hidden'); };

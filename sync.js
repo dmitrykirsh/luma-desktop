@@ -15,7 +15,17 @@ module.exports = function initSync({ ipcMain, app, getWindow, backup, reload, ge
   const send = (ch, ...a) => { const w = getWindow(); if (w && !w.isDestroyed()) w.webContents.send(ch, ...a); };
   const name = () => os.hostname();
   const clean = (c) => String(c || '').replace(/\s+/g, '');
-  let pendingIn = null;   // { body, res, cors, tries } — ждём код от пользователя
+  let pendingIn = null;
+  function finishIncoming(request, reply) {
+    if (pendingIn !== request) return;
+    pendingIn = null;
+    clearTimeout(request.timer);
+    if (reply && !request.res.destroyed && !request.res.writableEnded) {
+      request.res.writeHead(200, request.headers);
+      request.res.end(JSON.stringify(reply));
+    }
+    send('sync:request-end');
+  }
 
   /* ---------- группа устройств ---------- */
   // номер устройства и номер группы лежат в хранилище; названия заканчиваются на Key/Enc, поэтому в резервную копию не попадают
@@ -81,16 +91,27 @@ module.exports = function initSync({ ipcMain, app, getWindow, backup, reload, ge
       req.on('data', (c) => { size += c.length; if (size > 24 * 1048576) req.destroy(); else chunks.push(c); });
       req.on('end', () => {
         let body; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400, cors); return res.end('{"error":"BAD_REQUEST"}'); }
-        if (pendingIn) { try { pendingIn.res.writeHead(200, cors); pendingIn.res.end('{"error":"BUSY"}'); } catch {} }
-        const mine = { body, res, cors, tries: 0 };
-        pendingIn = mine;
+        if (body?.sealed?.encrypted !== true) { res.writeHead(400, cors); return res.end('{"error":"BAD_REQUEST"}'); }
+        if (pendingIn) { res.writeHead(200, cors); return res.end('{"error":"BUSY"}'); }
+        const request = { body, res, headers: cors, tries: 0 };
+        pendingIn = request;
+        res.once('close', () => finishIncoming(request));
+        request.timer = setTimeout(() => finishIncoming(request, { error: 'TIMEOUT' }), 110000);
         send('sync:request', { from: String(body.name || '').slice(0, 60) || 'Устройство' });   // окно в приложении спросит код с экрана ТВ
-        setTimeout(() => { if (pendingIn === mine) { try { res.writeHead(200, cors); res.end('{"error":"TIMEOUT"}'); } catch {} pendingIn = null; send('sync:request-end'); } }, 110000);
       });
     });
     const tryListen = (p) => {
-      srv.once('error', (e) => { if (e.code === 'EADDRINUSE' && p < HTTP_PORT + 20) tryListen(p + 1); });
-      srv.listen(p, '0.0.0.0', () => { httpPort = p; });
+      const onError = e => {
+        srv.removeListener('listening', onListening);
+        if (e.code === 'EADDRINUSE' && p < HTTP_PORT + 20) tryListen(p + 1);
+      };
+      const onListening = () => {
+        srv.removeListener('error', onError);
+        httpPort = p;
+      };
+      srv.once('error', onError);
+      srv.once('listening', onListening);
+      srv.listen(p, '0.0.0.0');
     };
     tryListen(HTTP_PORT);
   }
@@ -102,17 +123,16 @@ module.exports = function initSync({ ipcMain, app, getWindow, backup, reload, ge
     try {
       const plain = backup.unseal(p.body.sealed, c);
       const incoming = JSON.parse(plain), sum = applyIn(incoming);
-      p.res.writeHead(200, p.cors);
-      p.res.end(JSON.stringify({ ok: true, name: name(), sealed: backup.seal(JSON.stringify(col()), c) }));
-      pendingIn = null; reload && reload(); send('sync:request-end');
+      finishIncoming(p, { ok: true, name: name(), sealed: backup.seal(JSON.stringify(col()), c) });
+      reload && reload();
       return { ok: true, summary: sum };
     } catch (e) {
-      if (++p.tries >= 5) { try { p.res.writeHead(200, p.cors); p.res.end('{"error":"BAD_CODE"}'); } catch {} pendingIn = null; send('sync:request-end'); return { error: 'TOO_MANY' }; }
+      if (++p.tries >= 5) { finishIncoming(p, { error: 'BAD_CODE' }); return { error: 'TOO_MANY' }; }
       return { error: 'BAD_CODE' };
     }
   });
   ipcMain.handle('sync:cancel', () => {
-    if (pendingIn) { try { pendingIn.res.writeHead(200, pendingIn.cors); pendingIn.res.end('{"error":"DECLINED"}'); } catch {} pendingIn = null; }
+    if (pendingIn) finishIncoming(pendingIn, { error: 'DECLINED' });
     return { ok: true };
   });
 

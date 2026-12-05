@@ -3,7 +3,7 @@
    Родной интерфейс плеера скрыт, поэтому полный экран, громкость, перемотка и меню — только наши. */
 const PL = (() => {
   const frame = () => $('#plFrame');
-  const ic = (d, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}">${d}</svg>`;
+  const ic = (d, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}" aria-hidden="true">${d}</svg>`;
   const IC = {
     play: ic('<path d="M8 5.2v13.6a1 1 0 0 0 1.5.85l11-6.8a1 1 0 0 0 0-1.7l-11-6.8A1 1 0 0 0 8 5.2z"/>'),
     pause: ic('<rect x="6" y="4.5" width="4.4" height="15" rx="1.4"/><rect x="13.6" y="4.5" width="4.4" height="15" rx="1.4"/>'),
@@ -17,6 +17,7 @@ const PL = (() => {
     fit: ic('<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M8 10l-2 2 2 2M16 10l2 2-2 2"/>'),
     snd: ic('<path d="M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3z"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/>'),
     cc: ic('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 10.200a2.400 2.400 0 1 0 0 3.600M17 10.200a2.400 2.400 0 1 0 0 3.600"/>'),
+    timer: ic('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
     check: ic('<path d="M5 12.500l4.500 4.500L19 7.500"/>')
   };
 
@@ -48,10 +49,10 @@ const PL = (() => {
       <button class="lp-b main fill" id="lpPlay" title="Пауза / воспроизведение (Пробел)">${IC.play}</button>
       <button class="lp-b skip" id="lpBack" title="Назад на 10 секунд (←)">${IC.back}<small>10</small></button>
       <button class="lp-b skip" id="lpFwd" title="Вперёд на 10 секунд (→)">${IC.fwd}<small>10</small></button>
-      <div class="lp-vol"><button class="lp-b" id="lpMute" title="Звук (M)">${IC.vol}</button><input id="lpVol" type="range" min="0" max="100" step="1" value="70"></div>
+      <div class="lp-vol"><button class="lp-b" id="lpMute" title="Звук (M)">${IC.vol}</button><input id="lpVol" type="range" aria-label="Громкость" min="0" max="100" step="1" value="70"></div>
       <span class="lp-time"><b id="lpT">0:00</b><i>/</i><span id="lpD">0:00</span></span>
-      <span id="lpEnds" class="lp-ends"></span><span class="lp-live-badge">● ПРЯМОЙ ЭФИР</span><span class="grow"></span>
-      <button class="lp-chip" id="lpSleep" data-k="sleep" title="Таймер сна">◷</button>
+      <span id="lpEnds" class="lp-ends"></span><span class="grow"></span>
+      <button class="lp-chip" id="lpSleep" data-k="sleep" title="Таймер сна">${IC.timer}</button>
       <button class="lp-chip hidden" id="lpSp" data-k="sp" title="Скорость"></button>
       <button class="lp-chip hidden" id="lpSnd" data-k="snd" title="Озвучка"></button>
       <button class="lp-chip hidden" id="lpAoSnd" title="Озвучка AnimeOn"></button>
@@ -70,7 +71,7 @@ const PL = (() => {
     $$('.lp-chip', row).forEach((b) => { b.onclick = () => (pop === b.dataset.k ? closePop() : openPop(b.dataset.k)); });
     $('#lpAoSnd').onclick = () => (pop === 'ao' ? closePop() : openPop('ao'));
     $('#lpRtSnd').onclick = () => { const p=playing; if(p?.rutube) chooseRutube(p.d,p.seasons,p.season,p.episode); };
-    row.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && !b.dataset.k) b.blur(); });
+    row.addEventListener('click', (e) => { const b = e.target.closest('button'); if (e.detail > 0 && b && !b.dataset.k) b.blur(); });
   }
 
   const skip = (d) => { if (!S) return; const t = Math.max(0, Math.min(S.d - 0.5, S.t + d)); send('seek', { t }); feedback(d < 0 ? 'l' : 'r', (d < 0 ? '−' : '+') + Math.abs(d) + ' с'); S.t = t; paint(); };
@@ -396,8 +397,10 @@ const PL = (() => {
 
   /* ---------- клавиатура ---------- */
   document.addEventListener('keydown', (e) => {
-    if (!visible() || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (!visible() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
     const t = e.target; if (t && (t.tagName === 'INPUT' && t.type !== 'range' || t.isContentEditable)) return;
+    if (t.closest?.('#player button') && e.key === ' ') return;
+    if (t === $('#lpVol') && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) return;
     if (!$('#palette').classList.contains('hidden')) return;
     const k = e.key; let used = true;
     if (k === ' ' || k === 'k' || k === 'K' || k === 'л' || k === 'Л') { send('toggle'); if (S) feedback('c', S.p ? IC.play : IC.pause); }
@@ -416,8 +419,8 @@ const PL = (() => {
   build(); applySubSize(); root().dataset.subcolor=lsGet('pl.subcolor','white');root().dataset.subbg=lsGet('pl.subbg','dark');root().dataset.subpos=lsGet('pl.subpos','bottom');root().dataset.subfont=lsGet('pl.subfont','default');
   return {
     /** Запуск новой серии или фильма: сбрасываем состояние и показываем панели. */
-    open(resume) { subtitleOffset=0;skipKey='';skipTimes=[];skipDone.clear();$('#lpSkipSegment').classList.add('hidden');subLast = null; paintSub(''); S = null; volApplied = false; qualityApplied = false; voiceApplied = false; started = false; resumeAt = resume > 0 ? resume : 0; cache = {}; nextCancelled = false; nextTotal = 0; closePop(); paintNext(null); const p = root(); p.classList.remove('ad', 'noui', 'lp-ready', 'paused-info');p.classList.toggle('lp-live-stream',!!playing?.twitch); $('#lpAoSnd').classList.add('hidden'); $('#lpRtSnd').classList.add('hidden'); $('#lpWait').classList.remove('on'); $('.lp-prog').style.width = '0'; $('.lp-buf').style.width = '0'; $('#lpT').textContent = '0:00'; $('#lpD').textContent = '0:00'; poke(); },
-    close() { skipKey='';skipTimes=[];$('#lpSkipSegment').classList.add('hidden');clearTimeout(idleT); clearTimeout(sleepTimer); sleepDeadline=0; root().classList.remove('paused-info','lp-live-stream'); $('#lpSleep').classList.remove('on'); closePop(); S = null; document.body.classList.remove('lp-has-next'); },
+    open(resume) { subtitleOffset=0;skipKey='';skipTimes=[];skipDone.clear();$('#lpSkipSegment').classList.add('hidden');subLast = null; paintSub(''); S = null; volApplied = false; qualityApplied = false; voiceApplied = false; started = false; resumeAt = resume > 0 ? resume : 0; cache = {}; nextCancelled = false; nextTotal = 0; closePop(); paintNext(null); const p = root(); p.classList.remove('ad', 'noui', 'lp-ready', 'paused-info');$('#lpAoSnd').classList.add('hidden'); $('#lpRtSnd').classList.add('hidden'); $('#lpWait').classList.remove('on'); $('.lp-prog').style.width = '0'; $('.lp-buf').style.width = '0'; $('#lpT').textContent = '0:00'; $('#lpD').textContent = '0:00'; poke(); },
+    close() { skipKey='';skipTimes=[];$('#lpSkipSegment').classList.add('hidden');clearTimeout(idleT); clearTimeout(sleepTimer); sleepDeadline=0; root().classList.remove('paused-info'); $('#lpSleep').classList.remove('on'); closePop(); S = null; document.body.classList.remove('lp-has-next'); },
     /** Состояние от локального движка (торрент-плеер): прогоняем через тот же конвейер, что состояние плеера сайта. */
     feed(s) { onState(s); },
     /** Карточка «Следующая серия» (торрент-плеер: s — {title, n} или null чтобы скрыть). */

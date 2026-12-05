@@ -26,7 +26,7 @@ npm run dist         # установщик: dist/Luma-Setup-<версия>.exe 
 ```
 
 - Данные установленной версии: `%APPDATA%/Luma/store.json`.
-- Палитра бренда и токены: `:root` в `renderer/style.css`. Шрифты (Unbounded, Inter) лежат в `renderer/fonts`.
+- Палитра бренда и токены цветов находятся в `renderer/style.css`. Локальные Golos Text и фирменный Unbounded подключаются в `renderer/fonts.css`.
 - Релиз: поднять `version` в `package.json`, `npm run dist`, затем `gh release create v<версия>` и приложить `Luma-Setup-<версия>.exe`, `latest.yml` и `.blockmap`.
 
 ## Сторонние компоненты

@@ -10,31 +10,30 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="player.css">
 <link rel="stylesheet" href="tv.css">
-<link rel="stylesheet" href="sport.css">
 <link rel="stylesheet" href="rates.css">
 <link rel="stylesheet" href="update.css">
 </head>
 <body>
-<div id="splash"><div class="sp-beam"></div><div class="sp-bloom"></div><div class="sp-ring"></div><div class="sp-lock"><div class="sp-mark" id="splashLogo"></div><div class="sp-word"><b>Luma</b></div><i class="sp-shine"></i></div><p class="sp-tag">Включи свою историю</p><i class="sp-star s1"></i><i class="sp-star s2"></i><i class="sp-star s3"></i></div>
-<div id="aurora"><i></i><i></i></div>
+<div id="splash" aria-hidden="true"><div class="sp-beam"></div><div class="sp-lock"><div id="splashLogo"></div><b>Luma</b></div><p class="sp-tag">Включи свою историю</p></div>
+<div id="aurora" aria-hidden="true"><i></i></div>
 
 <div id="bg"><div class="bg-img"></div><div class="bg-shade"></div></div>
 
 <header id="titlebar">
   <div class="tb-left">
-    <button class="tb-btn" id="btnBack" title="Назад (Alt+←)" disabled><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
-    <button class="tb-btn" id="btnFwd" title="Вперёд (Alt+→)" disabled><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button class="tb-btn" type="button" id="btnBack" aria-label="Назад" title="Назад (Alt+←)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button class="tb-btn" type="button" id="btnFwd" aria-label="Вперёд" title="Вперёд (Alt+→)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
   </div>
-  <button id="searchPill"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span>Поиск фильмов и сериалов</span><kbd>Ctrl K</kbd></button>
+  <button id="searchPill" type="button" aria-keyshortcuts="Control+K"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span>Поиск фильмов и сериалов</span><kbd aria-hidden="true">Ctrl K</kbd></button>
   <div class="tb-right">
     <button class="tb-btn notify-btn" id="notificationsButton" title="Уведомления" aria-label="Уведомления"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9M10 20h4"/></svg><b id="notificationsCount" class="hidden"></b></button>
-    <button class="win-btn" data-win="min"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button>
-    <button class="win-btn" data-win="max"><svg viewBox="0 0 10 10" id="maxIcon" class="max-icon"><rect x=".5" y=".5" width="9" height="9"/></svg></button>
-    <button class="win-btn close" data-win="close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+    <button type="button" class="win-btn" data-win="min" aria-label="Свернуть окно"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button>
+    <button type="button" class="win-btn" data-win="max" aria-label="Развернуть окно"><svg viewBox="0 0 10 10" id="maxIcon" class="max-icon"><rect x=".5" y=".5" width="9" height="9"/></svg></button>
+    <button type="button" class="win-btn close" data-win="close" aria-label="Закрыть окно"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
   </div>
 </header>
 
-<nav id="sidebar">
+<nav id="sidebar" aria-label="Разделы Luma">
   <div class="logo" id="logoSlot"></div>
   <div class="nav-group" id="navMain"></div>
   <div class="nav-sep"></div>
@@ -45,8 +44,20 @@
 
 <div id="palette" class="hidden">
   <div class="pal-back"></div>
-  <div class="pal-box">
-    <div class="pal-input"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="palInput" placeholder="Фильм, сериал, аниме или человек" aria-label="Поиск фильмов, сериалов, аниме и людей" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
+  <div class="pal-box" role="dialog" aria-modal="true" aria-label="Поиск в Luma">
+    <div class="pal-input">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="palInput" placeholder="Название или что хочется посмотреть" aria-label="Поиск по названию или описанию" autocomplete="off" spellcheck="false">
+      <button type="button" class="btn ghost" id="palAiSubmit" aria-label="Рекомендации ИИ" title="Рекомендации ИИ">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9.5 3.75 11.4 9.1 16.75 11l-5.35 1.9-1.9 5.35-1.9-5.35L2.25 11 7.6 9.1zM18.5 2.5l.85 2.15 2.15.85-2.15.85-.85 2.15-.85-2.15-2.15-.85 2.15-.85zM18 15l.85 2.15 2.15.85-2.15.85L18 21l-.85-2.15L15 18l2.15-.85z" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button type="button" class="btn ghost" id="palClose" aria-label="Закрыть поиск" title="Закрыть поиск (Esc)" aria-keyshortcuts="Escape">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="pal-ai-feedback" id="palAiFeedback" role="status" hidden></div>
     <div id="palResults"></div>
   </div>
 </div>
@@ -93,12 +104,18 @@
 
 <div id="trailerModal" class="hidden">
   <div class="tm-back"></div>
-  <div class="tm-box"><button class="tm-x" id="tmClose"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><iframe id="tmFrame" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
+  <div class="tm-box"><button class="tm-x" id="tmClose" type="button" title="Закрыть трейлер" aria-label="Закрыть трейлер"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="tm-status" id="tmStatus" hidden><p role="status"></p><button id="tmRetry" class="btn ghost" type="button" hidden>Повторить</button></div><iframe id="tmFrame" title="Трейлер" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
 </div>
 
-<div id="lightbox" class="hidden"><button class="lb-nav l" id="lbPrev"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><img id="lbImg" alt=""><button class="lb-nav r" id="lbNext"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button><span id="lbCount"></span></div>
+<dialog id="lightbox" class="hidden" aria-label="Кадры">
+  <button type="button" class="lb-nav close" id="lbClose" aria-label="Закрыть кадры" title="Закрыть (Esc)" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <button type="button" class="lb-nav l" id="lbPrev" aria-label="Предыдущий кадр"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <img id="lbImg" alt="Кадр"><span id="lbStatus" role="status" hidden></span>
+  <button type="button" class="lb-nav r" id="lbNext" aria-label="Следующий кадр"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+  <span id="lbCount" aria-live="polite"></span>
+</dialog>
 
-<div id="tvPl" class="hidden"><div id="tvPlBox"></div></div>
+<div id="tvPl" class="hidden"><div id="tvPlBox" role="dialog" aria-modal="true" aria-labelledby="tvPlaylistTitle"></div></div>
 
 <div id="updBanner" class="hidden"></div>
 <div id="toasts"></div>
@@ -113,7 +130,6 @@
 <script src="torrplay.js"></script>
 <script src="torrents.js"></script>
 <script src="tv.js"></script>
-<script src="sport.js"></script>
 <script src="update.js"></script>
 </body>
 </html>

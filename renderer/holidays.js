@@ -1,7 +1,7 @@
 'use strict';
 /* Праздничные подборки на главной: в окне вокруг праздника наверху главной появляется баннер с лентой фильмов.
-   Источники: списки Letterboxd (читаются без ключей) и готовые наборы названий. Всё сопоставляется с каталогом Luma,
-   поэтому показываются только фильмы, которые там есть. Для проверки: localStorage['luma.holi.date'] = '2026-10-30'. */
+   Источники: списки Letterboxd и готовые наборы названий, сопоставленные с TMDB.
+   Для проверки: localStorage['luma.holi.date'] = '2026-10-30'. */
 (function () {
   const lb = (url) => ({ lb: url });
   const CROSS = 'https://letterboxd.com/crew/list/';
@@ -110,31 +110,23 @@
 
   const CACHE = 12 * 3600e3, WANT = 24;
   // набор слайдов для главного баннера: фильмы из каталога с кадрами TMDB. Результат запоминается на 12 часов
-  async function load(alive, cb) {
+  async function load(alive, cb, resolveTitles) {
     tint('');
     if (!enabled()) return;
     const cur = pick(today());
     if (!cur) return;
-    const { h, diff } = cur, ck = 'luma.holi.set.' + cur.key;
+    const { h, diff } = cur, ck = 'luma.holi.tmdb.' + cur.key;
     tint(h.rgb);
     const done = (items) => { if (alive() && items.length >= 5) cb({ key: cur.key, id: h.id, name: h.name, tagline: h.tagline, rgb: h.rgb, diff, items }); };
     try { const c = JSON.parse(localStorage.getItem(ck) || 'null'); if (c && Date.now() - c.t < CACHE && c.items.length >= 5) return done(c.items); } catch {}
     const { films } = await gather(h);
     const found = [];
-    for (let i = 0; i < films.length && found.length < WANT; i += 40) {
-      const r = await window.lift.lbMatch(films.slice(i, i + 40)).catch(() => null);
-      for (const x of ((r && r.items) || [])) if (x && x.id && x.poster && !found.some((y) => y.id === x.id)) found.push(x);
+    for (let i = 0; i < films.length && found.length < WANT; i += 8) {
+      const items = await resolveTitles(films.slice(i, i + 8));
+      for (const x of items) if (x && x.id && x.poster && !found.some((y) => y.id === x.id)) found.push(x);
       if (!alive()) return;
     }
     const items = found.slice(0, WANT);
-    let n = 0;   // кадры TMDB (фон слайда): по 5 одновременно
-    await Promise.all(Array.from({ length: 5 }, async () => {
-      while (n < items.length) {
-        const it = items[n++];
-        try { const f = await window.lift.tmdbFind(it); if (f && f.backdrop) it.backdrop = f.backdrop; } catch {}
-      }
-    }));
-    if (!alive()) return;
     try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), items })); } catch {}
     done(items);
   }

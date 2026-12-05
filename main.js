@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, session, shell, nativeTheme, safeStorage, protocol, net, webFrameMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session, shell, nativeTheme, safeStorage, protocol, net, screen, webFrameMain } = require('electron');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
@@ -67,6 +67,7 @@ function setupImageProxy() {
   });
 }
 let win;
+const headlessTest = isolatedTestData && process.env.LUMA_HEADLESS_TEST === '1';
 let bypass = null;   // обход блокировки TMDB (bypass.js)
 let youtubeBypass, youtubeReady;
 async function prepareYoutube() {
@@ -88,15 +89,15 @@ function themeSource() {
   const dir = path.join(__dirname, 'playertheme');
   const css = fs.readFileSync(path.join(dir, 'theme.css'), 'utf8');
   const js = fs.readFileSync(path.join(dir, 'theme.js'), 'utf8');
-  // Inter (500, 600; латиница и кириллица) вшиваем в стили, так как страница плеера не видит наши файлы
+  // Встроенный плеер не может читать файлы шрифта приложения.
   let fonts = '';
   try {
     const faces = fs.readFileSync(path.join(__dirname, 'renderer', 'fonts.css'), 'utf8').split('\n');
     for (const line of faces) {
-      const mm = line.match(/font-family:'Inter'.*?font-weight:(500|600).*?url\(fonts\/(inter-(?:cyrillic|latin)-\d+-normal\.woff2)\)/);
+      const mm = line.match(/url\(fonts\/(golos-text-(?:cyrillic|latin)(?:-ext)?-wght-normal\.woff2)\)/);
       if (!mm) continue;
-      const b64 = fs.readFileSync(path.join(__dirname, 'renderer', 'fonts', mm[2])).toString('base64');
-      fonts += line.replace(/url\(fonts\/[^)]+\)/, 'url(data:font/woff2;base64,' + b64 + ')') + '\n';
+      const b64 = fs.readFileSync(path.join(__dirname, 'renderer', 'fonts', mm[1])).toString('base64');
+      fonts += line.replace(mm[0], 'url(data:font/woff2;base64,' + b64 + ')') + '\n';
     }
   } catch {}
   themeCache = '(function(){ const CSS = ' + JSON.stringify(css) + '; const FONTS = ' + JSON.stringify(fonts) + '; ' + js + ' })()';
@@ -172,19 +173,43 @@ ipcMain.handle('player:kodik-qualities', async (_e, url) => {
 
 // ---------- простое хранилище в userData ----------
 const storeFile = () => path.join(app.getPath('userData'), 'store.json');
+const { mergeNotifications } = require('./notification-state');
+const { normalizeTmdbMovieIds } = require('./backup');
 let store = {};
-function loadStore() { try { store = JSON.parse(fs.readFileSync(storeFile(), 'utf8')); } catch { store = {}; } }
+function loadStore() {
+  try {
+    const value = JSON.parse(fs.readFileSync(storeFile(), 'utf8'));
+    store = value && typeof value === 'object' && !Array.isArray(value) ? normalizeTmdbMovieIds(value) : {};
+  } catch { store = {}; }
+}
 let saveTimer;
 function flushStore() {
-  if (!saveTimer) return;
+  if (!saveTimer) return true;
   clearTimeout(saveTimer); saveTimer = null;
-  try { fs.writeFileSync(storeFile(), JSON.stringify(store)); } catch {}
+  const target = storeFile();
+  const temporary = `${target}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(store));
+    fs.renameSync(temporary, target);
+    return true;
+  } catch {
+    try { fs.unlinkSync(temporary); } catch {}
+    return false;
+  }
 }
 function saveStore() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushStore, 200);
 }
 app.on('before-quit', flushStore);
+
+const { searchGoogleOverview } = require('./google-search-client');
+const { searchPublicGoogleOverview } = require('./google-public-overview');
+ipcMain.handle('google-ai:search', (event, query) => searchGoogleOverview(query, {
+  allowLocal: !app.isPackaged,
+  fetch: (url, init) => net.fetch(url, init),
+  publicSearch: prompt => searchPublicGoogleOverview(prompt, BrowserWindow.fromWebContents(event.sender))
+}));
 
 // ---------- сетевые запросы (без CORS) + кэш ----------
 const cache = new Map();
@@ -250,17 +275,6 @@ const updater = require('./updater')({ ipcMain, app, getWindow: () => win });
 const tvApi = require('./tv')({ ipcMain, app, protocol, net, dialog, getStore: () => store, saveStore, getWindow: () => win });
 const trailerApi = require('./trailers')({ getJson, tm: tmApi, youtubeFetch: async (url, opts) => { await prepareYoutube(); return youtubeBypass.fetch(url, opts); } });
 findTrailers = trailerApi.findTrailers;
-ipcMain.handle('youtube:live-search', async (_event, query) => {
-  if (typeof query !== 'string' || query.length < 3 || query.length > 160) return {error:true};
-  try {
-    await prepareYoutube();
-    const url = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(query) + '&sp=EgJAAQ%3D%3D&hl=en';
-    const response = await youtubeBypass.fetch(url, {signal: AbortSignal.timeout(15000)});
-    if (!response.ok) return {error:true};
-    const html = await response.text();
-    return html.length <= 3000000 ? {html} : {error:true};
-  } catch { return {error:true}; }
-});
 const lbApi = require('./lb')({ ipcMain, safeStorage, getStore: () => store, saveStore, getJson, API, getMainWindow: () => win, tm: tmApi });
 require('./torrents')({ ipcMain, app, net, getWindow: () => win });
 
@@ -299,12 +313,18 @@ ipcMain.handle('api:post', async (_e, p, body) => {
 });
 ipcMain.handle('api', (_e, p, ttl) => getJson(API + p, ttl));
 // Текущее время и длительность видео в плеере (читаем прямо из iframe: из чужой страницы ни время, ни события иначе не получить)
-const kodikFrames = () => win ? win.webContents.mainFrame.framesInSubtree.filter((f) => /^https:\/\/([\w-]+\.)?kodikplayer\./.test(f.url)) : [];
+function windowFrames() {
+  if (!win || win.isDestroyed()) return [];
+  const contents = win.webContents;
+  if (contents.isDestroyed()) return [];
+  return contents.mainFrame?.framesInSubtree || [];
+}
+const kodikFrames = () => windowFrames().filter(f => /^https:\/\/([\w-]+\.)?kodikplayer\./.test(f.url));
 // Kodik может перенести собственно <video> на CDN/дочерний домен, который не
 // совпадает с URL верхнего iframe. В окне Luma это всё равно только потомки
 // открытого плеера, поэтому опрашиваем каждый защищённый дочерний фрейм и
 // берём первый с видео.
-const playerFrames = () => win ? win.webContents.mainFrame.framesInSubtree.filter((f) => /^(?:https|file):\/\//.test(f.url)) : [];
+const playerFrames = () => windowFrames().filter(f => /^(?:https|file):\/\//.test(f.url));
 ipcMain.handle('player:time', async () => {
   try {
     for (const fr of playerFrames()) {
@@ -343,13 +363,28 @@ ipcMain.handle('player:command', async (_e, message) => {
   const m = message && typeof message === 'object' ? message : null;
   if (!m || typeof m.c !== 'string') return;
   const source = 'window.postMessage(' + JSON.stringify({ luma: 'cmd', ...m }) + ", '*')";
-  await Promise.allSettled(kodikFrames().map((fr) => fr.executeJavaScript(source)));
+  await Promise.allSettled(kodikFrames().map(async fr => fr.executeJavaScript(source)));
 });
 ipcMain.handle('trailers', (_e, q) => findTrailers(q));
 ipcMain.handle('trailers:rutube', (_e, q) => trailerApi.findRutubeTrailers(q));
 ipcMain.handle('store:get', () => store);
-ipcMain.handle('store:set', (_e, k, v) => { store[k] = v; saveStore(); });
-ipcMain.handle('open-external', (_e, url) => { if (/^https:\/\//.test(url) || /^vlc:\/\//.test(url)) shell.openExternal(url); });
+ipcMain.handle('store:set', (_e, k, v) => {
+  if (k !== 'lumaNotifications') {
+    store[k] = v;
+    saveStore();
+    return;
+  }
+  const previous = store[k];
+  const pending = Boolean(saveTimer);
+  store[k] = mergeNotifications(previous, v);
+  saveStore();
+  if (flushStore()) return { ok: true, notifications: store[k] };
+  if (previous === undefined) delete store[k];
+  else store[k] = previous;
+  if (pending) saveStore();
+  return { ok: false };
+});
+ipcMain.handle('open-external', (_e, url) => { if (/^https:\/\//.test(url) || /^vlc:\/\//.test(url)) return shell.openExternal(url); });
 ipcMain.handle('win', (_e, a) => {
   if (!win) return;
   if (a === 'min') win.minimize();
@@ -381,8 +416,10 @@ function onInput(event, i) {
 }
 
 function createWindow() {
+  const secondary = !app.isPackaged && process.env.LUMA_SECOND_MONITOR === '1' ? screen.getAllDisplays().find(d => d.id !== screen.getPrimaryDisplay().id) : null;
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 980, minHeight: 640,
+    ...(secondary ? {x:secondary.workArea.x + 40, y:secondary.workArea.y + 40} : {}),
     frame: false, backgroundColor: '#0B0C10', show: false,
     backgroundMaterial: 'mica',
     title: 'Luma',
@@ -397,7 +434,7 @@ function createWindow() {
     guest.setWindowOpenHandler(() => ({ action: 'deny' }));
     guest.on('will-navigate', (event, url) => { if (!/^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}(?:[?#]|$)/.test(url)) event.preventDefault(); });
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (!headlessTest) win.show(); });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Выход из полного экрана и закрытие плеера работают, даже если фокус внутри плеера (iframe):
   // клавиши из чужого iframe до страницы не доходят, поэтому ловим их здесь.

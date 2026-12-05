@@ -3,7 +3,7 @@
    Классы у плеера «хэшированные» (controls_11s), поэтому везде префиксные селекторы [class*="controls_"]. */
 :root{--l-bg:#0B0C10;--l-surface:#181A20;--l-rose:#FF3366;--l-gold:#FFB800;--l-text:#F8F9FA;--l-muted:#8E95A5;--l-ease:cubic-bezier(.22,1,.36,1)}
 html,body{background:#000}
-#player,#player *{font-family:'Inter','Segoe UI',system-ui,sans-serif}
+#player,#player *{font-family:'Golos Text','Segoe UI',system-ui,sans-serif}
 
 /* родные панели управления, большая кнопка Play, меню настроек и серий, контекстное меню */
 html:not([data-luma-native]) [class*="controls_"],html:not([data-luma-native]) [class*="playWrapper_"],html:not([data-luma-native]) [class*="menu_"]{display:none!important}

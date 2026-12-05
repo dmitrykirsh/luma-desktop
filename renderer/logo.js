@@ -8,7 +8,7 @@
     const o = Object.assign({ wordmark: true, height: 34, label: 'Luma' }, opts);
     const w = o.wordmark ? 176 : 48;
     const text = o.wordmark
-      ? '<text x="52" y="34" font-family="Unbounded, Inter, sans-serif" font-weight="700" font-size="25" letter-spacing=".6" fill="#F8F9FA" stroke="none">LUMA</text>'
+      ? '<text x="52" y="34" font-family="Unbounded, Golos Text, sans-serif" font-weight="700" font-size="25" letter-spacing=".6" fill="#F8F9FA" stroke="none">LUMA</text>'
       : '';
     return '<svg class="luma-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' 48" height="' + o.height +
       '" role="img" aria-label="' + o.label + '">' + MARK + text + '</svg>';

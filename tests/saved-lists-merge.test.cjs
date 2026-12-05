@@ -1,0 +1,12 @@
+'use strict';
+const assert=require('node:assert/strict');const init=require('../backup');const handlers={};let store={};
+const backup=init({ipcMain:{handle:(name,fn)=>handlers[name]=fn},app:{getVersion:()=> 'test'},getStore:()=>store,saveStore:()=>{},getWindow:()=>null,secrets:{}});
+const now=Date.now(),url='animeon:synthetic';
+const apply=data=>backup.applyObj({app:'Luma',data});
+store={lists:[],gone:{['l:'+url]:now-3000}};apply({lists:[{url,title:'Старая копия'}]});assert.equal(store.lists.length,0,'local deletion must suppress stale remote list');
+apply({lists:[{url,title:'Сохранена снова',at:now-1000}]});assert.equal(store.lists[0].title,'Сохранена снова','newer re-save must survive deletion');
+store={lists:[{url,title:'Старое',at:now-4000}],gone:{}};apply({lists:[],gone:{['l:'+url]:now-2000}});assert.equal(store.lists.length,0,'remote deletion must suppress local list');
+store={lists:[{url,title:'Старое',at:now-4000}],gone:{}};apply({lists:[{url,title:'Новое',at:now-1000}]});assert.equal(store.lists[0].title,'Новое','newer metadata must win');
+store={favs:[{id:'42',name:'А'}],history:[{id:'42',ts:1}]};apply({favs:[{id:42,name:'А'}],history:[{id:42,ts:2}]});assert.equal(store.favs.length,1);assert.equal(store.history.length,1);assert.equal(store.history[0].ts,2);
+store={favs:[{id:'42',name:'Старая копия',at:now-4000}],gone:{'f:42':now-2000}};apply({favs:[{id:42,name:'Добавлено снова',at:now-1000}]});assert.equal(store.favs.length,1);assert.equal(store.favs[0].name,'Добавлено снова');
+console.log('Saved lists merge: deletion, re-save, newest metadata and identifier normalization OK');

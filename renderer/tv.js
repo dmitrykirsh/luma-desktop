@@ -9,6 +9,89 @@ const TV_SCOPES = [['rutube', 'Rutube'], ['stable', 'Стабильные'], ['a
 const tvTok = (o) => btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const tvUrl = (s) => 'lumatv://p/' + tvTok({ u: s.url, ua: s.ua || '', ref: s.ref || '' });
 const hm = (t) => new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+const TV_REMINDER_FIRED_KEY = 'luma.tv.reminders.fired.v1';
+
+// Earlier desktop, mobile and TV clients share this backup field.
+function tvReminderStore() {
+  if (!store.sportReminders || typeof store.sportReminders !== 'object' || Array.isArray(store.sportReminders)) store.sportReminders = {};
+  return store.sportReminders;
+}
+function tvReminderFired() {
+  try {
+    const entries = JSON.parse(localStorage.getItem(TV_REMINDER_FIRED_KEY) ?? localStorage.getItem('luma.sport.reminders.fired.v1') ?? '{}');
+    return Object.fromEntries(Object.entries(entries).filter(([key]) => key.startsWith('tv:')));
+  } catch { return {}; }
+}
+function tvReminderSaveFired(entries) {
+  try { localStorage.setItem(TV_REMINDER_FIRED_KEY, JSON.stringify(entries)); } catch {}
+}
+function tvProgramReminderKey(channel, programme) {
+  return `tv:${encodeURIComponent(String(channel.id || ''))}:${Number(programme[0])}`;
+}
+function tvProgramReminderOn(channel, programme) {
+  return Boolean(channel && programme && tvReminderStore()[tvProgramReminderKey(channel, programme)]?.on);
+}
+function tvProgramReminderToggle(channel, programme, scope) {
+  if (!channel?.id || !Array.isArray(programme)) return false;
+  const startsAt = Number(programme[0]);
+  if (!Number.isFinite(startsAt) || startsAt <= Date.now()) return false;
+  const id = tvProgramReminderKey(channel, programme), reminders = tvReminderStore(), old = reminders[id], on = !old?.on;
+  reminders[id] = {
+    id, kind: 'tv', title: String(programme[2] || 'Передача').slice(0, 240),
+    channelId: String(channel.id), channelName: String(channel.name || 'Телеканал').slice(0, 160), channelScope: String(scope || 'all'),
+    startsAt, endsAt: Number(programme[1]) || 0, on, ts: Math.max(Date.now(), Number(old?.ts || 0) + 1)
+  };
+  if (on) {
+    const fired = tvReminderFired();
+    delete fired[`${id}:${startsAt}`];
+    tvReminderSaveFired(fired);
+    setTimeout(tvReminderTick, 100);
+  }
+  window.lift.setStore('sportReminders', reminders);
+  return on;
+}
+function tvActiveReminders(now = Date.now()) {
+  return Object.values(tvReminderStore()).filter(item => {
+    if (item?.kind !== 'tv' || !item.on) return false;
+    const start = Number(item.startsAt), end = Number(item.endsAt);
+    return Number.isFinite(start) && now < (end > start ? end : start + 3600000);
+  }).sort((a, b) => Number(a.startsAt) - Number(b.startsAt));
+}
+function tvRemoveReminder(item) {
+  if (item?.kind !== 'tv' || !item.id) return;
+  const reminders = tvReminderStore(), old = reminders[item.id];
+  if (!old) return;
+  reminders[item.id] = { ...old, on: false, ts: Math.max(Date.now(), Number(old.ts || 0) + 1) };
+  window.lift.setStore('sportReminders', reminders);
+}
+function tvReminderTick(now = Date.now()) {
+  if (document.hidden) return;
+  const fired = tvReminderFired();
+  let dirty = false;
+  for (const item of tvActiveReminders(now)) {
+    const start = Number(item.startsAt), marker = `${item.id}:${start}`;
+    if (now < start - 15 * 60000 || now >= start + 3600000 || fired[marker]) continue;
+    fired[marker] = now;
+    dirty = true;
+    const id = `reminder:${marker}`;
+    const text = `${now < start ? 'Начало в' : 'По расписанию начало было в'} ${hm(start)} · ${item.channelName}`;
+    if (!notifications.some(notice => notice.id === id)) {
+      notifications.unshift({ id, title: item.title, text, at: now, read: false, tvReminder: { channelId: item.channelId, scope: item.channelScope } });
+      notifications = notifications.slice(0, 200);
+      window.lift.setStore('lumaNotifications', notifications);
+      updateNotificationBadge();
+    }
+    toast(`${item.title} · ${text}`);
+  }
+  if (dirty) {
+    const recent = Object.entries(fired).filter(([, at]) => Number(at) > now - 90 * 86400000).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 500);
+    tvReminderSaveFired(Object.fromEntries(recent));
+  }
+}
+setTimeout(tvReminderTick, 5000);
+setInterval(tvReminderTick, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tvReminderTick(); });
+
 const TVI = {
   play: '<svg viewBox="0 0 24 24" class="f"><path d="M8.600 4.900v14.200c0 .9 1 1.500 1.800.9l10.300-7.100c.7-.5.7-1.400 0-1.900L10.400 4c-.8-.6-1.800 0-1.800.9z"/></svg>',
   pause: '<svg viewBox="0 0 24 24" class="f"><rect x="6" y="4.500" width="4.400" height="15" rx="1.500"/><rect x="13.600" y="4.500" width="4.400" height="15" rx="1.500"/></svg>',
@@ -60,7 +143,7 @@ async function tvLoadEpg() {
   const e = await window.lift.tvEpg();
   TVS.epg = e.programmes || {}; TVS.alias = e.alias || {}; TVS.epgAt = e.fetchedAt || 0; TVS.epgBusy = !!e.busy;
 }
-window.lift.onTvEpg(async () => { await tvLoadEpg(); TVS.epgErr = ''; if (currentRoute?.name === 'tv') { tvTick(true); tvGuideRefresh(); } else if(currentRoute?.name === 'sport') window.sportUpdateChannelEpg?.(); });
+window.lift.onTvEpg(async () => { await tvLoadEpg(); TVS.epgErr = ''; if (currentRoute?.name === 'tv') { tvTick(true); tvGuideRefresh(); } });
 window.lift.onTvEpgState((s) => { TVS.epgBusy = !!s.busy; if (s.fetchedAt) TVS.epgAt = s.fetchedAt; TVS.epgErr = s.error || ''; const el = $('#tvEpgChip'); if (el) { el.textContent = tvEpgStatus(); el.classList.toggle('busy', TVS.epgBusy); } });
 
 /* ---------- каналы: фильтры ---------- */
@@ -88,18 +171,33 @@ function tvCats() {
 const logoImg = (c) => c.logo ? `<img src="${esc(c.logo)}" alt="" loading="lazy">` : '';
 const letter = (c) => `<span class="tv-letter">${esc((c.name || '?').trim()[0] || '?')}</span>`;
 
+function tvFavoriteLabel(button, on) {
+  const label = on ? 'Убрать из избранного' : 'В избранное';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-pressed', String(on));
+  button.classList.toggle('on', on);
+}
+
+const tvChannelButton = c => `<button type="button" class="tv-channel-open" aria-label="${esc('Смотреть ' + c.name)}" title="${esc(c.name)}"></button>`;
+function tvFavoriteButton(c) {
+  const fav = Boolean(tvFav(c.id)), label = fav ? 'Убрать из избранного' : 'В избранное';
+  return `<button type="button" class="tv-star${fav ? ' on' : ''}" data-star="${esc(c.id)}" title="${label}" aria-label="${label}" aria-pressed="${fav}">${TVI.star}</button>`;
+}
+
 function tvCard(c, i = 0) {
   const { now, pct } = tvNowNext(c);
   return `<div class="tv-card" data-ch="${esc(c.id)}" style="--i:${i}">
-    <div class="tv-logo">${letter(c)}${logoImg(c)}${c.stable ? '' : ''}</div>
-    <button class="tv-star ${tvFav(c.id) ? 'on' : ''}" data-star="${esc(c.id)}" title="${tvFav(c.id) ? 'Убрать из избранного' : 'В избранное'}">${TVI.star}</button>
+    ${tvChannelButton(c)}
+    <div class="tv-logo" aria-hidden="true">${letter(c)}${logoImg(c)}</div>
+    ${tvFavoriteButton(c)}
     <div class="tv-meta"><b>${esc(c.name)}</b><span class="now">${now ? esc(now[2]) : esc(c.group)}</span><div class="bar"><i style="width:${pct}%"></i></div></div>
   </div>`;
 }
 function tvGuideRow(c){const now=Date.now(),begin=tvGuideBegin(),end=begin+3*3600000,rows=tvEpgRows(c).filter(p=>p[1]>begin&&p[0]<end);return `<div class="tv-guide-row"><button class="tv-guide-channel" data-guide-ch="${esc(c.id)}">${c.logo?`<img loading="lazy" src="${esc(c.logo)}" alt="">`:`<span>${esc((c.name||'?')[0])}</span>`}<b>${esc(c.name)}</b></button><div class="tv-guide-line">${rows.length?rows.map(p=>{const left=Math.max(0,(p[0]-begin)/(end-begin)*100),right=Math.min(100,(p[1]-begin)/(end-begin)*100);return `<button class="tv-guide-show ${p[0]<=now&&p[1]>now?'on':''}" data-guide-ch="${esc(c.id)}" data-guide-start="${p[0]}" style="left:${left}%;width:${Math.max(0,right-left)}%" title="${esc(hm(p[0])+' · '+p[2])}"><span>${esc(p[2])}</span></button>`}).join(''):'<span class="tv-guide-empty">Нет данных программы</span>'}</div></div>`;}
-function tvGuideFeature(c,start){if(TVS.guideSelected!==c.id)TVS.guideSelectedStart=null;TVS.guideSelected=c.id;if(start!=null)TVS.guideSelectedStart=Number(start);const link=state.tvEpgLinks?.[c.id];if(link?.id&&link.cc&&!TVS.worldEpg[link.id]&&!TVS.worldLinkAttempted?.has(link.id)){(TVS.worldLinkAttempted||=new Set()).add(link.id);tvWorldEpgLoad([link.cc]);}const map=$('#tvGuideMap');if(map)map.textContent=state.tvEpgLinks?.[c.id]?.id?'Программа: '+state.tvEpgLinks[c.id].name:'Привязать программу';const title=$('#tvGuideTitle'),sub=$('#tvGuideSubtitle'),logo=$('#tvGuideFeatureLogo');if(!c||!title||!sub)return;const now=tvNowNext(c),chosen=TVS.guideSelectedStart!=null?tvEpgRows(c).find(p=>p[0]===TVS.guideSelectedStart):null,show=chosen||now.now;TVS.guideProgram=show;const reminder=$('#tvGuideReminder');if(reminder){const valid=!!show&&Number(show[0])>Date.now();reminder.disabled=!valid;reminder.textContent=valid&&tvProgramReminderOn(c,show)?'Напоминание включено':'Напомнить за 15 мин';reminder.setAttribute('aria-pressed',String(valid&&tvProgramReminderOn(c,show)));}const label=document.querySelector('.tv-guide-lead > span');if(label)label.textContent=show&&show[0]<=Date.now()&&show[1]>Date.now()?'СЕЙЧАС В ПРОГРАММЕ':'ТЕЛЕВИЗОР · ВЫБРАННАЯ ПЕРЕДАЧА';title.textContent=show?show[2]:c.name;sub.textContent=show?c.name+' · '+hm(show[0])+'–'+hm(show[1]):'Программа канала пока недоступна';if(logo){logo.innerHTML=c.logo?'<img alt="">':'<b></b>';const img=logo.querySelector('img');if(img){img.onerror=()=>{const fallback=document.createElement('b');fallback.textContent=(c.name||'?')[0];img.replaceWith(fallback);};img.src=c.logo;}else logo.querySelector('b').textContent=(c.name||'?')[0];}}
-function tvOpenEpgLink(ch){if(!ch)return;const previous=document.activeElement,box=document.createElement('div');box.className='sport-match-overlay';box.innerHTML=`<div class="sport-match-dialog epg-link-dialog"><h2>Программа для ${esc(ch.name)}</h2><p class="hint">Выберите канал, чью телепрограмму показывать. Доступны каналы загруженного списка.</p><input class="epg-link-search" placeholder="Найти канал" aria-label="Найти канал"><div class="epg-link-list"></div><div class="epg-link-actions"><button class="btn ghost" data-reset>Автоматически</button><button class="btn ghost" data-close>Закрыть</button></div></div>`;document.body.append(box);const close=()=>{document.removeEventListener('keydown',key,true);box.remove();previous?.focus({preventScroll:true});},key=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}};document.addEventListener('keydown',key,true);box.querySelector('[data-close]').onclick=close;box.onclick=e=>{if(e.target===box)close()};const set=source=>{state.tvEpgLinks[ch.id]={id:source?.id||'',tvg:source?.tvg||'',name:source?.name||'',cc:source?.cc||'',ts:Date.now()};persist('tvEpgLinks');close();tvGuideRefresh();tvGuideFeature(ch);};box.querySelector('[data-reset]').onclick=()=>set(null);const input=box.querySelector('input'),list=box.querySelector('.epg-link-list'),paint=()=>{const q=input.value.trim().toLocaleLowerCase('ru-RU');list.innerHTML='';const candidates=TVS.channels.filter(c=>c.id!==ch.id&&(!q||c.name.toLocaleLowerCase('ru-RU').includes(q))&&(TVS.epg[tvEpgId(c)]?.length||TVS.worldEpg[c.id]?.length)).slice(0,120);for(const c of candidates){const b=document.createElement('button');b.className='btn ghost';b.textContent=c.name;b.onclick=()=>set(c);list.append(b)}if(!candidates.length)list.textContent='Подходящих каналов с программой нет.'};input.oninput=paint;paint();input.focus();}
-function tvGuideHTML(list){const begin=tvGuideBegin();return `<div class="tv-guide-head"><div class="tv-guide-feature"><div class="tv-guide-feature-logo" id="tvGuideFeatureLogo"></div><div class="tv-guide-lead"><span>ТЕЛЕВИЗОР · СЕЙЧАС В ЭФИРЕ</span><h2 id="tvGuideTitle">Телепрограмма</h2><p id="tvGuideSubtitle">Выберите канал, чтобы начать просмотр</p></div></div><div class="tv-guide-actions"><button class="pill" id="tvGuideReminder" disabled>Напомнить за 15 мин</button><button class="pill" id="tvGuideMap">Привязать программу</button><button class="pill" data-guide-shift="-6" aria-label="Ранее">‹ Ранее</button><button class="pill" data-guide-shift="now">Сейчас</button><button class="pill" data-guide-shift="6" aria-label="Позже">Позже ›</button><span class="tv-guide-clock">${esc(hm(Date.now()))}</span></div></div><div class="tv-guide"><div class="tv-guide-times"><span>Канал</span><div>${Array.from({length:6},(_,i)=>`<time>${esc(hm(begin+i*1800000))}</time>`).join('')}</div></div><div id="tvGrid">${list.map(tvGuideRow).join('')}</div></div><div id="tvMore"></div>`;}
+function tvGuideFeature(c,start){if(TVS.guideSelected!==c.id)TVS.guideSelectedStart=null;TVS.guideSelected=c.id;if(start!=null)TVS.guideSelectedStart=Number(start);const link=state.tvEpgLinks?.[c.id];if(link?.id&&link.cc&&!TVS.worldEpg[link.id]&&!TVS.worldLinkAttempted?.has(link.id)){(TVS.worldLinkAttempted||=new Set()).add(link.id);tvWorldEpgLoad([link.cc]);}const map=$('#tvGuideMap');if(map)map.textContent=state.tvEpgLinks?.[c.id]?.id?'Программа: '+state.tvEpgLinks[c.id].name:'Привязать программу';const title=$('#tvGuideTitle'),sub=$('#tvGuideSubtitle'),logo=$('#tvGuideFeatureLogo');if(!c||!title||!sub)return;const now=tvNowNext(c),chosen=TVS.guideSelectedStart!=null?tvEpgRows(c).find(p=>p[0]===TVS.guideSelectedStart):null,show=chosen||now.now;TVS.guideProgram=show;const reminder=$('#tvGuideReminder');if(reminder){const valid=!!show&&Number(show[0])>Date.now();reminder.disabled=!valid;reminder.textContent=valid&&tvProgramReminderOn(c,show)?'Напоминание включено':'Напомнить за 15 мин';reminder.setAttribute('aria-pressed',String(valid&&tvProgramReminderOn(c,show)));}const label=document.querySelector('.tv-guide-lead > span');if(label)label.textContent=show&&show[0]<=Date.now()&&show[1]>Date.now()?'В эфире':'Передача';title.textContent=show?show[2]:c.name;sub.textContent=show?c.name+' · '+hm(show[0])+'–'+hm(show[1]):'Программа канала пока недоступна';if(logo){logo.innerHTML=c.logo?'<img alt="">':'<b></b>';const img=logo.querySelector('img');if(img){img.onerror=()=>{const fallback=document.createElement('b');fallback.textContent=(c.name||'?')[0];img.replaceWith(fallback);};img.src=c.logo;}else logo.querySelector('b').textContent=(c.name||'?')[0];}}
+function tvOpenEpgLink(ch){if(!ch)return;const previous=document.activeElement,box=document.createElement('div');box.className='epg-link-overlay';box.innerHTML=`<div class="epg-link-dialog"><h2>Программа для ${esc(ch.name)}</h2><p class="hint">Выберите канал, чью телепрограмму показывать. Доступны каналы загруженного списка.</p><input class="epg-link-search" placeholder="Найти канал" aria-label="Найти канал"><div class="epg-link-list"></div><div class="epg-link-actions"><button class="btn ghost" data-reset>Автоматически</button><button class="btn ghost" data-close>Закрыть</button></div></div>`;document.body.append(box);const close=()=>{document.removeEventListener('keydown',key,true);box.remove();previous?.focus({preventScroll:true});},key=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}};document.addEventListener('keydown',key,true);box.querySelector('[data-close]').onclick=close;box.onclick=e=>{if(e.target===box)close()};const set=source=>{state.tvEpgLinks[ch.id]={id:source?.id||'',tvg:source?.tvg||'',name:source?.name||'',cc:source?.cc||'',ts:Date.now()};persist('tvEpgLinks');close();tvGuideRefresh();tvGuideFeature(ch);};box.querySelector('[data-reset]').onclick=()=>set(null);const input=box.querySelector('input'),list=box.querySelector('.epg-link-list'),paint=()=>{const q=input.value.trim().toLocaleLowerCase('ru-RU');list.innerHTML='';const candidates=TVS.channels.filter(c=>c.id!==ch.id&&(!q||c.name.toLocaleLowerCase('ru-RU').includes(q))&&(TVS.epg[tvEpgId(c)]?.length||TVS.worldEpg[c.id]?.length)).slice(0,120);for(const c of candidates){const b=document.createElement('button');b.className='btn ghost';b.textContent=c.name;b.onclick=()=>set(c);list.append(b)}if(!candidates.length)list.textContent='Подходящих каналов с программой нет.'};input.oninput=paint;paint();input.focus();}
+function tvGuideHTML(list){const begin=tvGuideBegin();return `<div class="tv-guide-head"><div class="tv-guide-feature"><div class="tv-guide-feature-logo" id="tvGuideFeatureLogo"></div><div class="tv-guide-lead"><span>В эфире</span><h2 id="tvGuideTitle">Телепрограмма</h2><p id="tvGuideSubtitle">Выберите канал, чтобы начать просмотр</p></div></div><div class="tv-guide-actions"><button class="pill" id="tvGuideReminder" disabled>Напомнить за 15 мин</button><button class="pill" id="tvGuideMap">Привязать программу</button><button class="pill" data-guide-shift="-6" aria-label="Ранее">‹ Ранее</button><button class="pill" data-guide-shift="now">Сейчас</button><button class="pill" data-guide-shift="6" aria-label="Позже">Позже ›</button><span class="tv-guide-clock">${esc(hm(Date.now()))}</span></div></div><div class="tv-guide"><div class="tv-guide-times"><span>Канал</span><div>${Array.from({length:6},(_,i)=>`<time>${esc(hm(begin+i*1800000))}</time>`).join('')}</div></div><div id="tvGrid">${list.map(tvGuideRow).join('')}</div></div><div id="tvMore"></div>`;}
 function tvWireImgs(root) {
   $$('.tv-logo img', root).forEach((img) => { if (img.dataset.w) return; img.dataset.w = 1; const loaded=()=>img.parentElement?.classList.add('has-logo'); img.onload=loaded; img.onerror=()=>{img.parentElement?.classList.remove('has-logo');img.remove();}; if(img.complete){if(img.naturalWidth)loaded();else img.onerror();} });
   $$('.tv-guide-channel img', root).forEach((img) => { if(img.dataset.w)return;img.dataset.w='1';img.onerror=()=>{const fallback=document.createElement('span');fallback.textContent=img.parentElement?.querySelector('b')?.textContent?.trim()[0]||'?';img.replaceWith(fallback);};if(img.complete&&!img.naturalWidth)img.onerror(); });
@@ -124,11 +222,6 @@ async function renderTv(view, route, alive) {
   if (chs.error) { view.innerHTML = '<div class="empty"><h3>Не получилось загрузить каналы</h3>Проверьте интернет и попробуйте ещё раз<br><br><button class="btn primary" id="tvRetry">Повторить</button></div>'; $('#tvRetry').onclick = () => render(currentRoute); return; }
   TVS.channels = chs.channels; TVS.byId = new Map(TVS.channels.map((c) => [c.id, c]));
   if(TVS.scope==='wide'&&(TVS.country||route.category))tvWorldEpgLoad(TVS.country?[TVS.country]:['us','gb','ca']);
-  if (route.sportItem && /^[a-f0-9]{32}$/i.test(String(route.sportItem.id || ''))) {
-    const s = route.sportItem, existing = TVS.channels.find(c => c.sources?.some(src => src.kind === 'rutube' && src.id === s.id)), id = existing?.id || 'rt:' + s.id;
-    const channel = existing || { id, name:String(s.title || 'Спортивный эфир'), group:'Спорт · Rutube', logo:String(s.logo || ''), tvg:'', sources:[{kind:'rutube',id:s.id}] };
-    TVS.channels = [channel, ...TVS.channels.filter(c => c.id !== id)]; TVS.byId = new Map(TVS.channels.map(c => [c.id, c])); route.ch = id;
-  }
   if (route.ch && TVS.byId.has(route.ch)) return tvWatch(view, route, alive);
   return tvBrowse(view, alive);
 }
@@ -137,13 +230,13 @@ async function renderTv(view, route, alive) {
 function tvRerender() { currentRoute = { name: 'tv', scope: 'wide' }; render(currentRoute); }
 
 function tvHeader() {
-  return `<header class="catalog-intro tv-landing-head"><div class="catalog-intro-copy"><span class="catalog-eyebrow">КАТАЛОГ LUMA <i></i> ПРЯМОЙ ЭФИР</span><h1>Телевизор</h1><p>Каналы и программа передач в одном месте.</p></div><span class="tv-chip" id="tvEpgChip">${esc(tvEpgStatus())}</span></header>
+  return `<header class="catalog-intro tv-landing-head"><div class="catalog-intro-copy"><h1>Телевизор</h1></div><span class="tv-chip" id="tvEpgChip" role="status">${esc(tvEpgStatus())}</span></header>
     <div class="filters catalog-toolbar tv-filters">
-      <span class="catalog-filter-label">Источник</span><div class="seg" id="tvScope" aria-label="Источник каналов"><span class="ind"></span>${TV_SCOPES.map(([k, t]) => `<button data-s="${k}" aria-pressed="${k===TVS.scope}">${t}</button>`).join('')}</div>
-      <input class="tv-search" id="tvQ" aria-label="Поиск канала" placeholder="${tvWide() && !TVS.country ? 'Найти среди всех стран' : 'Найти канал'}" value="${esc(TVS.q)}" spellcheck="false"><span class="tv-filter-break" aria-hidden="true"></span><label class="tv-category-filter" id="tvCats"></label>
+      <div class="seg" id="tvScope" aria-label="Источник каналов"><span class="ind"></span>${TV_SCOPES.map(([k, t]) => `<button data-s="${k}" aria-pressed="${k===TVS.scope}">${t}</button>`).join('')}</div>
+      <input class="tv-search" id="tvQ" aria-label="Поиск канала" placeholder="${tvWide() && !TVS.country ? 'Найти среди всех стран' : 'Найти канал'}" value="${esc(TVS.q)}" spellcheck="false"><label class="tv-category-filter" id="tvCats"></label>
       ${tvWide() && TVS.country ? `<button class="pill on" id="tvCountry" title="Сбросить страну">${esc(tvRegion(TVS.country))} ✕</button>` : ''}
-      <button class="pill ${TVS.guide?'on':''}" id="tvGuideToggle">${TVS.guide?'Карточки':'Программа'}</button><button class="pill" id="tvManage">${TVI.list.replace('<svg', '<svg width="15" height="15" style="vertical-align:-2px;margin-right:6px"')}Плейлисты</button>
-      <button class="pill" id="tvRefresh" title="Обновить плейлисты и телепрограмму" aria-label="Обновить плейлисты и телепрограмму">${TVI.refresh.replace('<svg', '<svg width="15" height="15" style="vertical-align:-2px"')}</button>
+      <button class="pill" id="tvGuideToggle">${TVS.guide?ico('grid'):TVI.list}${TVS.guide?'Карточки':'Программа'}</button><button class="pill" id="tvManage">${TVI.list}Плейлисты</button>
+      <button class="pill" id="tvRefresh" title="Обновить плейлисты и телепрограмму" aria-label="Обновить плейлисты и телепрограмму">${TVI.refresh}</button>
     </div>`;
 }
 function tvWireHeader(view) {
@@ -177,7 +270,7 @@ async function tvBrowse(view, alive) {
     if (showHome) {
       const rail = (title, ids, extra = '') => {
         const chs = ids.map((id) => TVS.byId.get(id)).filter(Boolean);
-        return chs.length ? `<section class="section"><div class="sec-head"><h2>${title}</h2><div class="tv-rail-actions">${extra}<button class="tv-rail-arrow" data-tv-rail="-1" aria-label="Прокрутить влево">‹</button><button class="tv-rail-arrow" data-tv-rail="1" aria-label="Прокрутить вправо">›</button></div></div><div class="tv-rail">${chs.map((c, i) => tvCard(c, i)).join('')}</div></section>` : '';
+        return chs.length ? `<section class="section"><div class="sec-head"><h2>${title}</h2><div class="tv-rail-actions">${extra}<button class="tv-rail-arrow" data-tv-rail="-1" aria-label="Прокрутить влево">${ico('chevl')}</button><button class="tv-rail-arrow" data-tv-rail="1" aria-label="Прокрутить вправо">${ico('chev')}</button></div></div><div class="tv-rail">${chs.map((c, i) => tvCard(c, i)).join('')}</div></section>` : '';
       };
       html += rail('Недавно смотрели', tvRecent(10));
       html += rail('Избранные', state.tvFav);
@@ -213,7 +306,7 @@ async function tvBrowse(view, alive) {
     const shift=e.target.closest('[data-guide-shift]');if(shift){TVS.guideOffset=shift.dataset.guideShift==='now'?0:Math.max(-8,Math.min(90,TVS.guideOffset+Number(shift.dataset.guideShift)));tvGuideRefresh();return;}
     const gc=e.target.closest('[data-guide-ch]');if(gc){go({name:'tv',ch:gc.dataset.guideCh,scope:TVS.scope});return;}
     const star = e.target.closest('[data-star]');
-    if (star) { e.stopPropagation(); const on = tvToggleFav(star.dataset.star); star.classList.toggle('on', on); drawCats(); return; }
+    if (star) { e.stopPropagation(); tvFavoriteLabel(star, tvToggleFav(star.dataset.star)); drawCats(); return; }
     if (e.target.closest('#tvAddFirst')) { openTvPlaylists(true); return; }
     const ext = e.target.closest('[data-ext]'); if (ext) { window.lift.openExternal(ext.dataset.ext); return; }
     const cc = e.target.closest('[data-cc]'); if (cc) { TVS.country = cc.dataset.cc.toUpperCase(); tvWorldEpgLoad([TVS.country]); state.tvPrefs.country = TVS.country; persist('tvPrefs'); TVS.cat = 'Все'; TVS.q = ''; tvRerender(); return; }
@@ -242,7 +335,7 @@ function tvWatch(view, route, alive) {
   const ch = TVS.byId.get(route.ch);
   view.innerHTML = `<div class="tv-watch">
     <div class="tv-main">
-      <button class="pill tv-back" id="tvBack">${TVI.back.replace('<svg', '<svg width="15" height="15" style="vertical-align:-2px;margin-right:6px"')}Все каналы</button>
+      <button class="pill tv-back" id="tvBack">${TVI.back}Все каналы</button>
       <div class="tv-stage active" id="tvStage">
         <video id="tvVideo" playsinline></video>
         <div class="tv-top"><div class="tv-chname" id="tvChName"></div><button class="tv-iconbtn" id="tvFavBtn" title="В избранное">${TVI.star}</button></div>
@@ -252,10 +345,10 @@ function tvWatch(view, route, alive) {
           <div class="tv-nowline" id="tvNowLine"></div>
           <div class="tv-ctl">
             <button class="tv-iconbtn" id="tvPP"></button>
-            <div class="tv-volwrap"><button class="tv-iconbtn" id="tvMute"></button><input type="range" id="tvVol" min="0" max="1" step="0.02"></div>
-            <button class="tv-live" id="tvLive">● В ЭФИРЕ</button>
+            <div class="tv-volwrap"><button class="tv-iconbtn" id="tvMute"></button><input type="range" id="tvVol" aria-label="Громкость" min="0" max="1" step="0.02"></div>
+            <button class="tv-live" id="tvLive" title="Вернуться к прямому эфиру">В эфире</button>
             <span class="tv-sp"></span>
-            <div class="tv-qwrap"><button class="tv-iconbtn" id="tvQ2" title="Качество">${TVI.gear}</button><div class="tv-qmenu hidden" id="tvQMenu"></div></div>
+            <div class="tv-qwrap"><button class="tv-iconbtn" id="tvQ2" title="Качество" aria-controls="tvQMenu" aria-expanded="false">${TVI.gear}</button><div class="tv-qmenu hidden" id="tvQMenu"></div></div>
             <button class="tv-iconbtn" id="tvPip" title="Картинка в картинке">${TVI.pip}</button>
             <button class="tv-iconbtn" id="tvFs" title="Полный экран (F)">${TVI.fs}</button>
           </div>
@@ -264,7 +357,7 @@ function tvWatch(view, route, alive) {
       <div class="tv-info" id="tvInfo"></div>
     </div>
     <aside class="tv-side">
-      <div class="tv-sidehead"><input class="tv-search" id="tvQ" placeholder="Найти канал" value="${esc(TVS.q)}" spellcheck="false"><select id="tvCatSel" class="tv-select"></select></div>
+      <div class="tv-sidehead"><input class="tv-search" id="tvQ" aria-label="Поиск канала" placeholder="Найти канал" value="${esc(TVS.q)}" spellcheck="false"><select id="tvCatSel" class="tv-select" aria-label="Категория каналов"></select></div>
       <div class="tv-list" id="tvList"></div>
     </aside>
   </div>`;
@@ -285,9 +378,9 @@ function tvPaintList() {
   const list = tvFiltered().slice(0, 400), box = $('#tvList');
   box.innerHTML = list.map((c) => {
     const { now, pct } = tvNowNext(c);
-    return `<div class="tv-item ${TVS.cur && TVS.cur.id === c.id ? 'cur' : ''}" data-id="${esc(c.id)}"><div class="tv-logo sm">${letter(c)}${logoImg(c)}</div>
+    return `<div class="tv-item ${TVS.cur && TVS.cur.id === c.id ? 'cur' : ''}" data-id="${esc(c.id)}">${tvChannelButton(c)}<div class="tv-logo sm" aria-hidden="true">${letter(c)}${logoImg(c)}</div>
       <div class="tv-meta"><b>${esc(c.name)}</b><span class="now">${now ? esc(now[2]) : esc(c.group)}</span><div class="bar"><i style="width:${pct}%"></i></div></div>
-      <button class="tv-star ${tvFav(c.id) ? 'on' : ''}" data-star="${esc(c.id)}">${TVI.star}</button></div>`;
+      ${tvFavoriteButton(c)}</div>`;
   }).join('') || '<div class="hint" style="padding:18px">Ничего не нашлось</div>';
   tvWireImgs(box);
   $('.tv-item.cur', box)?.scrollIntoView({ block: 'nearest' });
@@ -316,7 +409,7 @@ function tvSwitch(id, first) {
   currentRoute.ch = id; state.tvLast = id; persist('tvLast');
   const info = $('#tvInfo'); if (info) { info.dataset.scrolled = ''; info.dataset.day = 'today'; }
   $('#tvChName').innerHTML = `<div class="tv-logo sm">${letter(ch)}${logoImg(ch)}</div><b>${esc(ch.name)}</b>`; tvWireImgs($('#tvChName'));
-  $('#tvFavBtn').classList.toggle('on', tvFav(id));
+  tvFavoriteLabel($('#tvFavBtn'), Boolean(tvFav(id)));
   tvPaintInfo(ch);
   $$('.tv-item', $('#tvList')).forEach((el) => el.classList.toggle('cur', el.dataset.id === id));
   $('.tv-item.cur', $('#tvList'))?.scrollIntoView({ block: 'nearest' });
@@ -340,8 +433,14 @@ function tvStatus(kind, text, actions) {
     : `<div class="tv-load">${window.lumaLogo({ wordmark: false, height: 54 })}<span>${esc(text || 'Загружаем поток…')}</span></div>`;
   if (kind === 'error') { $('#tvRetryCh').onclick = () => tvStart(TVS.cur, 0); $('#tvNextCh').onclick = () => tvZap(1); }
 }
+function tvClearStall() {
+  clearTimeout(TVS.timers.stall);
+  TVS.timers.stall = null;
+}
 function tvTeardown() {
   TVS.generation = (TVS.generation || 0) + 1;
+  TVS.started = false;
+  tvClearStall();
   clearTimeout(TVS.timers.wd); clearTimeout(TVS.timers.count); clearInterval(TVS.timers.watch);
   if (TVS.hls) { try { TVS.hls.destroy(); } catch {} TVS.hls = null; }
   const v = $('#tvVideo'); if (v) { try { v.pause(); } catch {} v.removeAttribute('src'); try { v.load(); } catch {} }
@@ -366,9 +465,10 @@ function tvNext(reason) {
   else { tvTeardown(); tvStatus('error', 'Канал сейчас недоступен'); }
 }
 async function tvStart(ch, srcIdx) {
-  tvTeardown(); TVS.cur = ch; TVS.srcIdx = srcIdx; TVS.started = false;
+  tvTeardown(); TVS.cur = ch; TVS.srcIdx = srcIdx;
   const generation = TVS.generation;
   const v = $('#tvVideo'); if (!v) return;
+  buildQuality(null);
   let src = ch.sources[srcIdx];
   if (!src) return tvNext('no-source');
   tvStatus('loading', srcIdx ? 'Пробуем другой источник…' : 'Загружаем поток…');
@@ -381,18 +481,18 @@ async function tvStart(ch, srcIdx) {
   if (/\.mpd(\?|#|$)/i.test(src.url)) return tvNext('dash');                        // DASH пока не поддерживается: идём к следующему источнику
   v.volume = state.tvPrefs.vol ?? 1; v.muted = !!state.tvPrefs.muted; tvPaintVol();
   const url = tvUrl(src); let netTries = 0, mediaTries = 0;
-  buildQuality(null);
-  if (/\.(mp4|webm|mp3|aac|ogg|m4a)(\?|#|$)/i.test(src.url)) { v.src = url; v.play().catch(() => tvStatus('', '')); }
+  if (/\.(mp4|webm|mp3|aac|ogg|m4a)(\?|#|$)/i.test(src.url)) { v.src = url; v.play().catch(() => {}); }
   else if (window.Hls && Hls.isSupported()) {
     const h = new Hls({ maxBufferLength: 24, backBufferLength: 20, liveSyncDurationCount: 3, manifestLoadingTimeOut: 15000, levelLoadingTimeOut: 15000, fragLoadingTimeOut: 25000, manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 3 });
     h.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (generation !== TVS.generation) return;
       const preferred = Number(localStorage.getItem('pl.quality'));
       const levels = h.levels.map((level, i) => ({ i, height:Number(level.height) || 0 })).filter(x => x.height > 0).sort((a,b) => a.height - b.height);
       if (preferred > 0 && levels.length) h.currentLevel = (levels.filter(x => x.height <= preferred).pop() || levels[0]).i;
-      buildQuality(h); v.play().catch(() => tvStatus('', ''));
+      buildQuality(h); v.play().catch(() => {});
     });
     h.on(Hls.Events.ERROR, (_e, d) => {
-      if (!d.fatal) return;
+      if (generation !== TVS.generation || !d.fatal) return;
       const code = d.response && d.response.code;
       if (code === 404 || code === 403 || code === 410 || code === 401) return tvNext(d.details);   // сервер явно отказал: повторы бесполезны
       if (d.type === Hls.ErrorTypes.NETWORK_ERROR && netTries++ < 1) { h.startLoad(); return; }
@@ -417,17 +517,36 @@ function tvOnPlaying() {
 }
 
 /* ---------- элементы управления ---------- */
+function tvSetQualityMenu(open) {
+  $('#tvQMenu')?.classList.toggle('hidden', !open);
+  $('#tvQ2')?.setAttribute('aria-expanded', String(open));
+}
+
 function buildQuality(h) {
   const menu = $('#tvQMenu'); if (!menu) return;
-  if (!h || !h.levels || h.levels.length < 2) { menu.innerHTML = ''; $('#tvQ2')?.classList.add('hidden'); return; }
-  $('#tvQ2').classList.remove('hidden');
+  const trigger = $('#tvQ2');
+  if (!h || !h.levels || h.levels.length < 2) { tvSetQualityMenu(false); menu.innerHTML = ''; trigger.classList.add('hidden'); return; }
+  trigger.classList.remove('hidden');
   const items = [['-1', 'Авто'], ...h.levels.map((l, i) => [String(i), (l.height ? l.height + 'p' : Math.round((l.bitrate || 0) / 1000) + ' кбит/с')]).sort((a, b) => (parseInt(b[1]) || 0) - (parseInt(a[1]) || 0))];
-  menu.innerHTML = items.map(([v, t]) => `<button data-l="${v}" class="${(h.autoLevelEnabled ? '-1' : String(h.currentLevel)) === v ? 'on' : ''}">${esc(t)}</button>`).join('');
-  menu.onclick = (e) => { const b = e.target.closest('[data-l]'); if (!b || !TVS.hls) return; const i = +b.dataset.l; TVS.hls.currentLevel = i; if (i >= 0 && TVS.hls.levels[i]?.height) localStorage.setItem('pl.quality', String(TVS.hls.levels[i].height)); menu.classList.add('hidden'); buildQuality(TVS.hls); };
+  const current = h.autoLevelEnabled ? '-1' : String(h.currentLevel);
+  menu.innerHTML = items.map(([v, t]) => `<button data-l="${v}" class="${current === v ? 'on' : ''}" aria-pressed="${current === v}">${esc(t)}</button>`).join('');
+  menu.onclick = (e) => {
+    const b = e.target.closest('[data-l]');
+    if (!b || !TVS.hls) return;
+    const i = +b.dataset.l;
+    TVS.hls.currentLevel = i;
+    if (i >= 0 && TVS.hls.levels[i]?.height) localStorage.setItem('pl.quality', String(TVS.hls.levels[i].height));
+    tvSetQualityMenu(false);
+    buildQuality(TVS.hls);
+    trigger.focus({ preventScroll: true });
+  };
 }
 function tvPaintVol() {
   const v = $('#tvVideo'); if (!v || !$('#tvMute') || !$('#tvVol')) return;
-  $('#tvMute').innerHTML = v.muted || v.volume === 0 ? TVI.mute : TVI.vol;
+  const mute = $('#tvMute'), silent = v.muted || v.volume === 0;
+  mute.innerHTML = silent ? TVI.mute : TVI.vol;
+  mute.title = v.muted ? 'Включить звук' : 'Выключить звук';
+  mute.setAttribute('aria-label', mute.title);
   $('#tvVol').value = v.muted ? 0 : v.volume;
 }
 function tvPaintPlay() {
@@ -435,20 +554,61 @@ function tvPaintPlay() {
   const paused = v.paused;
   $('#tvPP').innerHTML = paused ? TVI.play : TVI.pause;
   $('#tvCenter').innerHTML = paused ? TVI.play : TVI.pause;
+  const label = paused ? 'Воспроизвести' : 'Пауза';
+  $('#tvPP').title = label;
+  $('#tvPP').setAttribute('aria-label', label);
+  $('#tvCenter').setAttribute('aria-label', label);
   $('#tvStage').classList.toggle('paused', paused);
 }
 function tvBindPlayer(view, alive) {
   const v = $('#tvVideo'), stage = $('#tvStage');
+  const qualityButton = $('#tvQ2'), qualityMenu = $('#tvQMenu'), qualityWrap = qualityButton.parentElement;
+  const qualityOpen = () => !qualityMenu.classList.contains('hidden');
   const toggle = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
   let idle = null;
-  const wake = () => { stage.classList.add('active'); clearTimeout(idle); idle = setTimeout(() => { if (!v.paused) stage.classList.remove('active'); }, 3000); };
-  ['mousemove', 'pointerdown'].forEach((ev) => stage.addEventListener(ev, wake));
-  stage.addEventListener('mouseleave', () => { if (!v.paused) stage.classList.remove('active'); });
-  v.addEventListener('playing', () => { tvOnPlaying(); tvPaintPlay(); wake(); });
+  const wake = () => {
+    stage.classList.add('active');
+    clearTimeout(idle);
+    idle = setTimeout(() => { if (!v.paused && !qualityOpen()) stage.classList.remove('active'); }, 3000);
+  };
+  stage.addEventListener('mousemove', wake);
+  stage.addEventListener('pointerdown', event => {
+    if (qualityOpen() && !qualityWrap.contains(event.target)) tvSetQualityMenu(false);
+    wake();
+  });
+  stage.addEventListener('mouseleave', () => { if (!v.paused && !qualityOpen()) stage.classList.remove('active'); });
+  qualityWrap.addEventListener('focusout', event => {
+    if (qualityOpen() && event.relatedTarget && !qualityWrap.contains(event.relatedTarget)) {
+      tvSetQualityMenu(false);
+      wake();
+    }
+  });
+  stage.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !qualityOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tvSetQualityMenu(false);
+    qualityButton.focus({ preventScroll: true });
+    wake();
+  });
+  v.addEventListener('playing', () => { tvClearStall(); tvOnPlaying(); tvPaintPlay(); wake(); });
   v.addEventListener('play', tvPaintPlay);
-  v.addEventListener('pause', () => { tvPaintPlay(); stage.classList.add('active'); });
-  v.addEventListener('waiting', () => { if (TVS.started) tvStatus('loading', 'Буферизация…'); });
-  v.addEventListener('canplay', () => { if (TVS.started) tvStatus('', ''); });
+  v.addEventListener('pause', () => {
+    tvClearStall();
+    if (TVS.started) tvStatus('', '');
+    tvPaintPlay();
+    stage.classList.add('active');
+  });
+  v.addEventListener('waiting', () => {
+    if (!TVS.started || v.paused || TVS.timers.stall) return;
+    tvStatus('loading', 'Буферизация…');
+    const generation = TVS.generation;
+    TVS.timers.stall = setTimeout(() => {
+      if (generation === TVS.generation) tvNext('buffering-timeout');
+    }, 20000);
+  });
+  v.addEventListener('canplay', () => { tvClearStall(); if (TVS.started) tvStatus('', ''); });
+  v.addEventListener('error', () => { if (!TVS.hls && v.error && TVS.cur) tvNext('native-error'); });
   v.addEventListener('volumechange', tvPaintVol);
   v.addEventListener('click', toggle);
   v.addEventListener('dblclick', () => tvFullscreen());
@@ -458,12 +618,13 @@ function tvBindPlayer(view, alive) {
   $('#tvLive').onclick = () => { if (TVS.hls && TVS.hls.liveSyncPosition) v.currentTime = TVS.hls.liveSyncPosition; v.play().catch(() => {}); };
   $('#tvFs').onclick = tvFullscreen;
   $('#tvPip').onclick = () => { if (document.pictureInPictureElement) document.exitPictureInPicture(); else v.requestPictureInPicture?.().catch(() => toast('Картинка в картинке недоступна для этого потока')); };
-  $('#tvQ2').onclick = () => $('#tvQMenu').classList.toggle('hidden');
-  $('#tvFavBtn').onclick = () => { if (!TVS.cur) return; const on = tvToggleFav(TVS.cur.id); $('#tvFavBtn').classList.toggle('on', on); tvPaintList(); toast(on ? 'Канал в избранном' : 'Убрано из избранного'); };
+  qualityButton.onclick = () => { tvSetQualityMenu(!qualityOpen()); wake(); };
+  qualityMenu.addEventListener('click', wake);
+  $('#tvFavBtn').onclick = () => { if (!TVS.cur) return; const on = tvToggleFav(TVS.cur.id); tvFavoriteLabel($('#tvFavBtn'), on); tvPaintList(); toast(on ? 'Канал в избранном' : 'Убрано из избранного'); };
   $('#tvList').onclick = (e) => {
     const gc=e.target.closest('[data-guide-ch]');if(gc){go({name:'tv',ch:gc.dataset.guideCh,scope:TVS.scope});return;}
     const star = e.target.closest('[data-star]');
-    if (star) { e.stopPropagation(); const on = tvToggleFav(star.dataset.star); star.classList.toggle('on', on); if (TVS.cur && star.dataset.star === TVS.cur.id) $('#tvFavBtn').classList.toggle('on', on); return; }
+    if (star) { e.stopPropagation(); const on = tvToggleFav(star.dataset.star); tvFavoriteLabel(star, on); if (TVS.cur && star.dataset.star === TVS.cur.id) tvFavoriteLabel($('#tvFavBtn'), on); return; }
     const it = e.target.closest('.tv-item'); if (it && (!TVS.cur || it.dataset.id !== TVS.cur.id)) tvSwitch(it.dataset.id);
   };
   tvPaintPlay(); tvPaintVol();
@@ -475,9 +636,10 @@ function tvFullscreen() {
 
 /* горячие клавиши */
 document.addEventListener('keydown', (e) => {
-  if (currentRoute?.name !== 'tv' || !TVS.cur || !$('#tvVideo')) return;
+  if (currentRoute?.name !== 'tv' || !TVS.cur || !$('#tvVideo') || e.defaultPrevented) return;
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (!$('#palette').classList.contains('hidden') || !$('#tvPl').classList.contains('hidden')) return;
+  if (!$('#palette').classList.contains('hidden') || !$('#tvPl').classList.contains('hidden') || $('#tvQ2')?.getAttribute('aria-expanded') === 'true') return;
+  if (e.key === ' ' && e.target.closest?.('.tv-watch button')) return;
   const v = $('#tvVideo'), k = e.key.toLowerCase();
   if (e.key === ' ' || k === 'k') { e.preventDefault(); v.paused ? v.play().catch(() => {}) : v.pause(); }
   else if (k === 'm') { v.muted = !v.muted; state.tvPrefs.muted = v.muted; persist('tvPrefs'); }
@@ -492,25 +654,34 @@ const TV_ERR = {
   FORMAT: 'Это не ссылка. Нужен адрес вида https://…', EXISTS: 'Такой плейлист уже добавлен', HTTP: 'Сервер не отдал плейлист (ошибка или файл не найден)', FETCH: 'Не удалось скачать плейлист', TIMEOUT: 'Сервер слишком долго отвечает',
   NETWORK: 'Нет связи с сервером', EMPTY: 'В плейлисте нет ни одного канала. Нужен файл M3U со ссылками на потоки.', FILE: 'Не удалось прочитать файл', TOO_BIG: 'Файл слишком большой (больше 12 МБ)', LIMIT: 'Достигнут предел: 20 плейлистов'
 };
-let tvPlChanged = false;
+let tvPlChanged = false, tvPlOrigin = null;
 async function openTvPlaylists(focusAdd) {
+  tvPlOrigin = document.activeElement;
   const box = $('#tvPl'); box.classList.remove('hidden'); tvPlChanged = false;
   await paintTvPl(focusAdd);
+  if (!focusAdd && !box.classList.contains('hidden')) $('#tvPlX')?.focus();
 }
-function closeTvPlaylists() { const box = $('#tvPl'); if (box.classList.contains('hidden')) return; box.classList.add('hidden'); if (tvPlChanged && currentRoute?.name === 'tv') render(currentRoute); }
+function closeTvPlaylists() {
+  const box = $('#tvPl');
+  if (box.classList.contains('hidden')) return;
+  box.classList.add('hidden');
+  if (tvPlChanged && currentRoute?.name === 'tv') render(currentRoute).then(() => $('#tvManage')?.focus({ preventScroll: true }));
+  else tvPlOrigin?.focus?.({ preventScroll: true });
+  tvPlOrigin = null;
+}
 async function paintTvPl(focusAdd, msg) {
   const L = await window.lift.tvLists(); TVS.lists = L;
   const box = $('#tvPlBox');
-  box.innerHTML = `<div class="pl-head"><h2>Плейлисты</h2><button class="tv-iconbtn" id="tvPlX" title="Закрыть">${esc('✕')}</button></div>
-    <p class="hint">Каналы берутся из плейлистов формата M3U. Готовые списки собраны сообществом из открытых источников, стабильность потоков не гарантируется. Можно добавить свой плейлист по ссылке или из файла.</p>
+  box.innerHTML = `<div class="pl-head"><h2 id="tvPlaylistTitle">Плейлисты</h2><button class="tv-iconbtn" id="tvPlX" title="Закрыть" aria-label="Закрыть">${ico('x')}</button></div>
+    <p class="hint">Добавьте плейлист M3U по ссылке или из файла.</p>
     <h3 class="pl-sub">Готовые</h3>
     ${L.builtin.map((b) => `<div class="pl-row"><div><b>${esc(b.name)}</b><span>${b.error ? 'не загрузился' : b.count + ' ' + plural(b.count, 'канал', 'канала', 'каналов')}</span></div></div>`).join('')}
     <h3 class="pl-sub">Мои плейлисты</h3>
     ${L.custom.length ? L.custom.map((c) => `<div class="pl-row ${c.enabled ? '' : 'off'}"><div><b>${esc(c.name)}</b><span>${c.error ? `<i class="bad">${esc(TV_ERR[c.error] || 'не загрузился')}</i>` : c.count + ' ' + plural(c.count, 'канал', 'канала', 'каналов')} · ${esc(c.file ? 'файл: ' + c.file : c.url)}</span></div>
-        <label class="sw" title="Показывать каналы из этого плейлиста"><input type="checkbox" data-on="${esc(c.id)}" ${c.enabled ? 'checked' : ''}><i></i></label><button class="tv-iconbtn" data-del="${esc(c.id)}" title="Удалить">${ico('x')}</button></div>`).join('') : '<p class="hint" style="margin:4px 0 8px">Пока ничего нет.</p>'}
+        <label class="sw" title="Показывать каналы из этого плейлиста"><input type="checkbox" aria-label="${esc('Показывать каналы из плейлиста «' + c.name + '»')}" data-on="${esc(c.id)}" ${c.enabled ? 'checked' : ''}><i></i></label><button class="tv-iconbtn" data-del="${esc(c.id)}" title="Удалить плейлист" aria-label="${esc('Удалить плейлист «' + c.name + '»')}">${ico('x')}</button></div>`).join('') : '<p class="hint" style="margin:4px 0 8px">Пока ничего нет</p>'}
     <h3 class="pl-sub">Добавить плейлист</h3>
-    <div class="key-row"><input id="plName" placeholder="Название (по желанию)" spellcheck="false" style="max-width:220px"><input id="plUrl" placeholder="https://…/playlist.m3u" spellcheck="false"><button class="btn primary" id="plAdd">Добавить</button></div>
-    <div class="key-row" style="margin-top:10px"><button class="btn ghost" id="plFile">Выбрать файл M3U…</button><span class="hint" id="plMsg" style="margin:0">${msg ? esc(msg) : ''}</span></div>`;
+    <div class="key-row"><input id="plName" aria-label="Название плейлиста" placeholder="Название (по желанию)" spellcheck="false" style="max-width:220px"><input id="plUrl" aria-label="Ссылка на плейлист" placeholder="https://…/playlist.m3u" spellcheck="false"><button class="btn primary" id="plAdd">Добавить</button></div>
+    <div class="key-row" style="margin-top:8px"><button class="btn ghost" id="plFile">Выбрать файл M3U…</button><span class="hint" id="plMsg" role="status" style="margin:0">${msg ? esc(msg) : ''}</span></div>`;
   $('#tvPlX').onclick = closeTvPlaylists;
   const say = (t, bad) => { const m = $('#plMsg'); m.textContent = t; m.className = 'hint' + (bad ? ' bad' : ''); m.style.margin = 0; };
   const add = async () => {

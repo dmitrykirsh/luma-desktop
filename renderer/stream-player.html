@@ -10,7 +10,14 @@
     const initialAudio = Math.max(0, Number.parseInt(params.get('audio'), 10) || 0);
     const initialVoice = params.get('voice') || '';
     const post = (m) => parent.postMessage(m, '*');
-    if (!src) return;
+    let failed = false;
+    const reportFailure = () => {
+      if (failed) return;
+      failed = true;
+      post({ event: 'playerError' });
+    };
+    if (!src) { reportFailure(); return; }
+    v.addEventListener('error', reportFailure);
     let h = null, subOffset = 0;
     if (window.Hls && Hls.isSupported() && (/\.m3u8(?:[?#]|$)/i.test(src) || src.startsWith('blob:'))) {
       h = new Hls(); h.loadSource(src); h.attachMedia(v);
@@ -28,7 +35,7 @@
       };
       h.on(Hls.Events.AUDIO_TRACKS_UPDATED, selectInitialAudio);
       h.on(Hls.Events.MANIFEST_PARSED, () => setTimeout(selectInitialAudio, 0));
-      h.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) post({ event: 'playerError' }); });
+      h.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) reportFailure(); });
       [Hls.Events.MANIFEST_PARSED, Hls.Events.LEVEL_SWITCHED, Hls.Events.AUDIO_TRACK_SWITCHED, Hls.Events.SUBTITLE_TRACK_SWITCH].forEach((event) => h.on(event, () => post({ luma: 'state', st: state() })));
     }
     else v.src = src;
@@ -38,7 +45,7 @@
       const levels = h ? [...new Set(h.levels.map((x) => x.height).filter(Boolean))].sort((a, b) => a - b) : [];
       const current = h?.levels[h.currentLevel >= 0 ? h.currentLevel : h.autoLevel]?.height || levels[levels.length - 1];
       const audio = h?.audioTracks || [], subs = h?.subtitleTracks || [], subTrack=activeSubtitleTrack();
-      return { t: v.currentTime || 0, d: Number.isFinite(v.duration) ? v.duration : 0, p: v.paused, vol: v.volume, m: v.muted, buf: v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0, wait: v.readyState < 3, err: !!v.error,
+      return { t: v.currentTime || 0, d: Number.isFinite(v.duration) ? v.duration : 0, p: v.paused, vol: v.volume, m: v.muted, buf: v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0, wait: !failed && v.readyState < 3, err: failed || !!v.error,
         sp: { v: v.playbackRate, ls: [0.5, 0.75, 1, 1.25, 1.5, 2] }, subSync: !!subTrack, sub: subtitleText(subTrack),
         ...(levels.length > 1 ? { q: { v: current, ls: levels } } : {}),
         ...(audio.length > 1 ? { snd: { v: audio[h.audioTrack]?.name || audio[h.audioTrack]?.lang || 'Дорожка 1', ls: audio.map((x, i) => x.name || x.lang || `Дорожка ${i + 1}`) } } : {}),

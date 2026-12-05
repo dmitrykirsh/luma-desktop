@@ -23,6 +23,10 @@ const BUILTIN = {
   stable: { name: 'Стабильные', src: 'IPTVstable.m3u8' },
   main: { name: 'Основной', src: 'IPTVru.m3u' }
 };
+// У «Первого канала» в зеркале остались неподдерживаемый DASH и устаревшая прямая ссылка.
+const FIRST_CHANNEL_ID = 'pervy';
+const FIRST_CHANNEL_HLS = { url: 'https://zabava-htlive.cdn.ngenix.net/hls/CH_1TVSD/variant.m3u8' };
+const FIRST_CHANNEL_RUTUBE = { kind: 'rutube', id: 'c58f502c7bb34a8fcdd976b221fca292' };
 const EPG_URL = 'https://iptvx.one/epg/epg_lite.xml.gz';
 // «По странам»: общий каталог iptv-org (проект сообщества, каналы всех стран; ссылки проверяются автоматически)
 const WIDE = { name: 'Каналы мира', url: 'https://iptv-org.github.io/iptv/index.m3u' };
@@ -168,7 +172,15 @@ module.exports = function initTv({ ipcMain, app, protocol, net, dialog, getStore
         }
         const matches=new Map([...groups].map(([key,byId])=>[key,byId.size===1?[...byId.values()][0]:null]));
         const used = new Set();
-        list = live.map(c => { const r = matches.get(nrm(c.name)); if (!r || used.has(r.id)) return c; used.add(r.id); return { ...c, id:r.id, tvg:r.tvg, sources:[...c.sources, ...r.sources], stable:true }; });
+        list = live.map(c => {
+          if (c.sources[0].id === FIRST_CHANNEL_RUTUBE.id) {
+            return { ...c, id: FIRST_CHANNEL_ID, tvg: FIRST_CHANNEL_ID, stable: true, sources: [...c.sources, FIRST_CHANNEL_HLS] };
+          }
+          const r = matches.get(nrm(c.name));
+          if (!r || r.id === FIRST_CHANNEL_ID || used.has(r.id)) return c;
+          used.add(r.id);
+          return { ...c, id: r.id, tvg: r.tvg, sources: [...c.sources, ...r.sources], stable: true };
+        });
       } catch (e) { errors.push({ list:'Rutube', error:'NETWORK' }); }
     }
     else if (scope === 'stable') list = (await get({ ...BUILTIN.stable, id: 'stable', builtin: true }, '')).map((c) => ({ ...c, stable: true }));
@@ -186,6 +198,11 @@ module.exports = function initTv({ ipcMain, app, protocol, net, dialog, getStore
       const stableById = new Map(stable.map((c) => [c.id, c]));
       list = main.map((c) => { const s = stableById.get(c.id); if (!s) return c; return { ...c, stable: true, sources: [...s.sources, ...c.sources.filter((x) => !s.sources.some((y) => y.url === x.url))] }; });
       for (const s of stable) if (!list.some((c) => c.id === s.id)) list.push({ ...s, stable: true });
+    }
+    if (scope === 'stable' || scope === 'all') {
+      list = list.map(c => c.id === FIRST_CHANNEL_ID && c.tvg === FIRST_CHANNEL_ID
+        ? { ...c, name: 'Первый канал', sources: [FIRST_CHANNEL_HLS, FIRST_CHANNEL_RUTUBE] }
+        : c);
     }
     return { channels: list, errors };
   }

@@ -3,6 +3,9 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { randomUUID } = require('node:crypto');
+const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 
 const PORT = 8090;
 const TR_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -56,10 +59,16 @@ function start() {
   try {
     if (proc && !procDead) return { ok: true };
     fs.mkdirSync(dir(), { recursive: true });
-    proc = spawn(exe(), ['-p', String(PORT)], { cwd: dir(), windowsHide: true });
+    const child = spawn(exe(), ['-p', String(PORT)], { cwd: dir(), windowsHide: true });
+    proc = child;
     procDead = false;
-    proc.on('exit', () => { procDead = true; proc = null; });
-    proc.on('error', () => { procDead = true; proc = null; });
+    const onStop = () => {
+      if (proc !== child) return;
+      procDead = true;
+      proc = null;
+    };
+    child.once('exit', onStop);
+    child.once('error', onStop);
     return { ok: true };
   } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
 }
@@ -71,48 +80,49 @@ function stop() {
 }
 
 /* скачиваем exe с прогрессом в окно (потоково: бинарник нельзя гнать через строку) */
-async function install() {
-  fs.mkdirSync(dir(), { recursive: true });
-  const tmp = exe() + '.part';
-  const finish = () => { try { fs.renameSync(tmp, exe()); } catch {} };
-  return new Promise((resolve) => {
-    let settled = false, hops = 0;
-    const done = (r) => { if (!settled) { settled = true; clearTimeout(to); resolve(r); } };
-    const to = setTimeout(() => done({ ok: false, error: 'timeout' }), 10 * 60 * 1000);
-    const go = (url) => {
-      const req = netRef.request({ method: 'GET', url });
-      req.setHeader('User-Agent', TR_UA);
-      req.on('response', (res) => {
-        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && hops < 6) {
-          hops++; res.resume();
-          go(new URL(res.headers.location, url).toString()); return;
-        }
-        if (res.statusCode !== 200) { res.resume(); done({ ok: false, error: 'http ' + res.statusCode }); return; }
-        const total = Number(res.headers['content-length'] || 0);
-        const out = fs.createWriteStream(tmp);
-        let got = 0, last = 0;
-        res.on('data', (c) => {
-          got += c.length;
-          const now = Date.now();
-          if (now - last > 250) {
-            last = now;
-            const w = getWin && getWin();
-            if (w && !w.isDestroyed()) w.webContents.send('torr:progress', { state: 'downloading', pct: total ? Math.min(99, Math.round(got / total * 100)) : 0 });
-          }
-        });
-        res.pipe(out);
-        out.on('finish', () => {
-          const w = getWin && getWin();
-          if (w && !w.isDestroyed()) w.webContents.send('torr:progress', { state: 'downloading', pct: 100 });
-          finish(); done({ ok: true });
-        });
-        out.on('error', () => done({ ok: false, error: 'write' }));
-      });
-      req.on('error', () => done({ ok: false, error: 'net' }));
-      req.end();
-    };
-    go(EXE_URL);
-  });
+let installTask;
+function install() {
+  if (!installTask) installTask = download().finally(() => { installTask = null; });
+  return installTask;
+}
+
+async function download() {
+  const target = exe();
+  const temporary = target + '.' + randomUUID() + '.part';
+  const signal = AbortSignal.timeout(10 * 60 * 1000);
+  const report = pct => {
+    const window = getWin?.();
+    if (window && !window.isDestroyed()) window.webContents.send('torr:progress', { state: 'downloading', pct });
+  };
+  try {
+    fs.mkdirSync(dir(), { recursive: true });
+    const response = await netRef.fetch(EXE_URL, { headers: { 'User-Agent': TR_UA }, signal });
+    if (response.status !== 200 || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      return { ok: false, error: 'http ' + response.status };
+    }
+    const total = response.headers.has('content-encoding') ? 0 : Number(response.headers.get('content-length')) || 0;
+    let received = 0;
+    let lastReport = 0;
+    const stream = Readable.fromWeb(response.body);
+    stream.on('data', chunk => {
+      received += chunk.length;
+      const now = Date.now();
+      if (now - lastReport > 250) {
+        lastReport = now;
+        report(total ? Math.min(99, Math.round(received / total * 100)) : 0);
+      }
+    });
+    await pipeline(stream, fs.createWriteStream(temporary, { flags: 'wx' }), { signal });
+    if (!received || (total && received !== total)) return { ok: false, error: 'incomplete' };
+    fs.renameSync(temporary, target);
+    report(100);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: signal.aborted ? 'timeout' : error.code ? 'write' : 'net' };
+  } finally {
+    try { fs.unlinkSync(temporary); } catch {}
+  }
 }
 
 /* поиск раздач: jac.red капризен к частоте — до 3 попыток с паузой */
