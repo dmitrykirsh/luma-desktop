@@ -148,6 +148,7 @@ const deadline = setTimeout(() => app.exit(2), 60000);
   await js(`(() => {
     const v = document.querySelector('#tvVideo');
     const standardTimeout = window.setTimeout;
+    window.realPlaybackTimeout = standardTimeout;
     window.setTimeout = (callback, ms, ...args) => standardTimeout(callback, ms === 20000 ? 150 : ms, ...args);
     v.dispatchEvent(new Event('waiting'));
     v.dispatchEvent(new Event('canplay'));
@@ -160,6 +161,7 @@ const deadline = setTimeout(() => app.exit(2), 60000);
     return state.id === 'stalled' && state.source === 1 && state.playing;
   }), 'A stalled stream should start the next source');
   await js('tvStop()');
+  await js('window.setTimeout = window.realPlaybackTimeout; void 0');
 
   const rutubeId = 'a'.repeat(32);
   const show = { id: 'rutube:' + rutubeId, name: 'Rutube test', type: 4, info: {} };
@@ -214,8 +216,73 @@ const deadline = setTimeout(() => app.exit(2), 60000);
   assert.ok(await until(async () => !win.webContents.isAudioMuted() && await js('!playing.kodikPending && document.querySelector(".pl-loader").classList.contains("done")')));
   assert.equal(await js('document.querySelector("#plFrame").src'), kodikEmbed, 'Preserve the verified embedded video');
 
+  await js('playing = null; closePlayer()');
+  let officialRequests = 0;
+  let finishOfficial;
+  ipcMain.removeHandler('animeon:resolve');
+  ipcMain.handle('animeon:resolve', (_event, request) => {
+    officialRequests++;
+    if (officialRequests === 1 || officialRequests === 3) return new Promise(resolve => { finishOfficial = resolve; });
+    if (request.translation === 'Primary only') return { error: 'RESOLVE_FAILED' };
+    return { url: broken };
+  });
+  const lumaEmbed = 'https://embed.liftw.ws/embed/movie/10';
+  win.webContents.session.webRequest.onBeforeRequest({ urls: [kodikEmbed, lumaEmbed + '*'] }, (_request, callback) => callback({ cancel: true }));
+  const anime = {
+    id: 'ao:reserve-fixture', name: 'AnimeOn fallback', type: 7, info: {}, _aoSrc: { mode: 'auto', voice: 'Fixture' },
+    _ao: { slug: 'reserve-fixture', animeId: 'fixture', episodes: [2], voiceNames: ['Fixture'], voices: { Fixture: { 2: kodikEmbed } },
+      selfHosted: { available: true, translations: { 2: ['Fixture'] } } }
+  };
+  const episode = [{ season: 1, episodes: [2] }];
+  await js(`(() => {
+    window.setTimeout = (callback, ms, ...args) => window.realPlaybackTimeout(callback, [5000, 7500].includes(ms) ? 150 : ms, ...args);
+    window.animeLookups = [];
+    lumaReserveForAnime = async (record, number) => {
+      window.animeLookups.push([record.slug, number]);
+      return { url: ${JSON.stringify(lumaEmbed)}, season: 1, catalogId: 10 };
+    };
+    window.startFixtureAnime = (mode = 'auto', voice = 'Fixture') => {
+      const anime = ${JSON.stringify(anime)};
+      anime._aoSrc = { mode, voice };
+      if (voice === 'Primary only') anime._ao.selfHosted.translations[2] = [voice];
+      return playItem(anime, ${JSON.stringify(episode)}, 1, 2);
+    };
+    window.startFixtureAnime();
+  })()`);
+  assert.ok(await until(() => js('playing?.watch?.source === "external"')), 'Auto should open the exact reserve when AnimeOn 2.0 is slow');
+  assert.equal(officialRequests, 1);
+  finishOfficial({ url: audioUrl });
+  assert.deepEqual(await js('window.animeLookups'), []);
+  assert.equal(await js('playing.watch.source'), 'external', 'The late primary result may not replace the current player');
+  await js('closePlayer()');
+
+  await js('window.startFixtureAnime()');
+  assert.ok(await until(() => js('playing?.watch?.source === "external" && Number(playing.episode) === 2')), 'An unreadable primary stream should open the exact episode in reserve');
+  assert.equal(officialRequests, 2, 'Fallback should not retry the failed AnimeOn 2.0 stream');
+  assert.deepEqual(await js('window.animeLookups'), []);
+  await js(`window.dispatchEvent(new MessageEvent('message', { source: document.querySelector('#plFrame').contentWindow, data: { event: 'playerError' } }))`);
+  assert.equal(await js('playing.watch.source'), 'external', 'An unfinished Kodik startup should keep resolving');
+
+  await js(`(() => {
+    playing.kodikPending = false;
+    window.dispatchEvent(new MessageEvent('message', { source: document.querySelector('#plFrame').contentWindow, data: { event: 'playerError' } }));
+  })()`);
+  assert.ok(await until(() => js('playing?.watch?.source === "luma"')), 'A failed reserve stream should use the verified Luma match');
+  assert.deepEqual(await js('window.animeLookups'), [['reserve-fixture', 2]]);
+  assert.equal(await js('new URL(document.querySelector("#plFrame").src).searchParams.get("episode")'), '2');
+  await js('closePlayer()');
+
+  await js('window.startFixtureAnime("animeon2")');
+  assert.equal(await js('playing?.watch?.source'), 'external', 'Explicit 2.0 must time out when the same voice is available in reserve');
+  assert.equal(await js('playing?.watch?.voice'), 'Fixture');
+  finishOfficial({ url: audioUrl });
+  await js('closePlayer()');
+  await js('window.startFixtureAnime("animeon2", "Primary only")');
+  assert.equal(await js('playing'), null, 'An explicit 2.0 voice unavailable in reserve must not switch voices');
+  assert.equal(officialRequests, 4);
+
   assert.equal(win.isVisible(), false);
-  console.log('TV source fallback, Rutube and Kodik embed recovery, and delayed player close passed');
+  console.log('TV source fallback, Rutube and AnimeOn recovery, and delayed player close passed');
   clearTimeout(deadline);
   server.close();
   app.exit(0);

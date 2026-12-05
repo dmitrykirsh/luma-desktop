@@ -57,6 +57,7 @@ module.exports = function initAnimeonAuth({ ipcMain, safeStorage, getStore, save
   };
   const tvHeader = tv => [`__Host-tvat=${tv.access}`,`__Host-tvrt=${tv.refresh}`].join('; ');
   let refreshPending = null;
+  let playbackOrigin = '';
   async function refreshSession() {
     if (!getRefresh() && !getTv()?.refresh) return false;
     if (refreshPending) return refreshPending;
@@ -88,14 +89,18 @@ module.exports = function initAnimeonAuth({ ipcMain, safeStorage, getStore, save
     ...(authenticated && getTv()?.access ? { Cookie:tvHeader(getTv()) } : authenticated && getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
     ...(init.headers || {})
   });
+  const playbackUrl = value => [value.hls_url, value.file_url, value.stream_url, value.url, value.stream?.hls_url, value.stream?.url, value.data?.hls_url, value.data?.url]
+    .find(item => typeof item === 'string' && /^https:\/\//.test(item));
   async function request(path, init = {}, authenticated = true, retry = true) {
     let lastError;
-    for (const origin of API_ORIGINS) {
+    const resolvingPlayback = path === '/api/playback/resolve';
+    const origins = resolvingPlayback && playbackOrigin ? [playbackOrigin, ...API_ORIGINS.filter(origin => origin !== playbackOrigin)] : API_ORIGINS;
+    for (const origin of origins) {
       try {
         const response = await fetch(origin + path, {
           ...init,
           headers: headers(init, authenticated),
-          signal: init.signal || AbortSignal.timeout(15000)
+          signal: init.signal || AbortSignal.timeout(resolvingPlayback ? 3000 : 15000)
         });
         if (response.status === 401 && authenticated && retry && (getRefresh()||getTv()?.refresh)) {
           if (await refreshSession()) return request(path, init, true, false);
@@ -103,6 +108,17 @@ module.exports = function initAnimeonAuth({ ipcMain, safeStorage, getStore, save
         if (response.status >= 500) {
           lastError = new Error(`HTTP ${response.status}`);
           continue;
+        }
+        if (resolvingPlayback && response.ok) {
+          const value = await response.clone().json().catch(() => null);
+          const source = typeof value?.source === 'string' && value.source;
+          const error = typeof value?.error === 'string' && value.error;
+          const master = source === 'vod' && value.is_master === true;
+          if (!(source || error) || (master && !playbackUrl(value))) {
+            lastError = new Error('AnimeOn playback response is malformed');
+            continue;
+          }
+          if (master) playbackOrigin = origin;
         }
         return response;
       } catch (error) { lastError = error; }
@@ -225,8 +241,7 @@ module.exports = function initAnimeonAuth({ ipcMain, safeStorage, getStore, save
       }
       const value = await response.json().catch(() => ({}));
       if (value.source !== 'vod' || value.is_master !== true) return { error: 'STREAM_UNAVAILABLE', source: typeof value.source === 'string' ? value.source : '' };
-      const url = [value.hls_url, value.file_url, value.stream_url, value.url, value.stream?.hls_url, value.stream?.url, value.data?.hls_url, value.data?.url]
-        .find((item) => typeof item === 'string' && /^https:\/\//.test(item));
+      const url = playbackUrl(value);
       const track = Array.isArray(value.audio_tracks) ? value.audio_tracks.find((item) => item.translation === translation) : null;
       if (Array.isArray(value.audio_tracks) && value.audio_tracks.length && !track) return { error: 'VOICE_UNAVAILABLE', source: 'vod' };
       const audioIndex = Number.isInteger(track?.index) && track.index >= 0 ? track.index : Number.isInteger(value.default_audio_index) && value.default_audio_index >= 0 ? value.default_audio_index : 0;

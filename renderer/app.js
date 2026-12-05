@@ -3502,6 +3502,7 @@ window.addEventListener('message', (e) => {
   if (m.event === 'playerReady') { if (!playing.kodikPending || playing.kodikDirect) $('.pl-loader').classList.add('done'); }
   else if (m.event === 'playerError') {
     if (playing.kodikPending && !playing.kodikDirect) return;
+    if (recoverAnimePlayback(playing)) return;
     if (playing?.rutube && !playing.rutubeFallback) {
       playing.rutubeFallback = true;
       const page = new URL('rutube-player.html', window.location.href);
@@ -3537,6 +3538,12 @@ function onEpisodeChanged(m) {
   renderEpsBar();
 }
 let loaderT = null;
+function isKodikEmbed(url) {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return protocol === 'https:' && /(^|\.)kodikplayer\.com$/i.test(hostname);
+  } catch { return false; }
+}
 function keepKodikEmbed(active) {
   // Проверка вариантов качества не должна закрывать уже играющий iframe.
   const state = active.kodikFrameState;
@@ -3545,6 +3552,16 @@ function keepKodikEmbed(active) {
   clearTimeout(loaderT);
   window.lift.playerResolverMute?.(false);
   $('.pl-loader').classList.add('done');
+  return true;
+}
+function recoverAnimePlayback(active) {
+  const fallback = active.animeFallback;
+  if (!fallback || active.requestToken !== playRequestToken) return false;
+  active.animeFallback = null;
+  $('.pl-loader').classList.remove('done');
+  toast(fallback._preferLuma ? 'Резервный поток недоступен — пробуем плеер Luma' : 'AnimeOn 2.0 недоступен — включаем резерв');
+  const resumeAt = Math.max(active.reserveStartTime, PL.time()?.t || 0);
+  playItem(active.d, active.seasons, active.season, active.episode, { ...fallback, _resumeAt: resumeAt });
   return true;
 }
 function showAnimeonAuthGate(title) {
@@ -3620,7 +3637,7 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   let ao = d._ao || null;
   const isAoOnly = String(d.id).startsWith('ao:');
   const mode = d._aoSrc?.mode || 'auto';
-  let aoUrl = '', officialUrl = '', officialAudio = 0, officialSkips = [], officialDuration = 0, selected = 'luma', reserve = null;
+  let aoUrl = '', officialUrl = '', officialAudio = 0, officialSkips = [], officialDuration = 0, selected = 'luma', reserve = null, exactReserveVoice = '';
   if (ao && mode !== 'reserve') {
     const mapped = await animeonForSeason(d, seasons, season);
     if (requestToken !== playRequestToken) return;
@@ -3632,31 +3649,44 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   }
   if (ao) {
     const requestedVoice = opts.aoVoiceExplicit || d._aoSrc?.voice || '';
-    const wants2 = mode === 'animeon2' || (mode === 'auto' && ao.selfHosted?.available);
+    const wants2 = !opts._skipAnimeon2 && !opts._preferLuma && (mode === 'animeon2' || (mode === 'auto' && ao.selfHosted?.available));
     const sources=animeonEpisodeSources(ao,episode,requestedVoice,wants2),epKey=sources.ep;
     if(opts.aoVoiceExplicit && (!wants2 || !findVoice(sources.hosted,opts.aoVoiceExplicit))){toast('Эта озвучка сейчас недоступна');return;}
-    let voice=sources.nativeVoice || sources.reserveVoice;
-    aoUrl = ao.voices?.[sources.reserveVoice]?.[epKey] || '';
+    exactReserveVoice = findVoice(sources.reserve, sources.nativeVoice || requestedVoice);
+    const reserveVoice = exactReserveVoice || sources.reserveVoice;
+    let voice = sources.nativeVoice || reserveVoice;
+    aoUrl = ao.voices?.[reserveVoice]?.[epKey] || '';
     if (wants2 && sources.nativeVoice) {
-      const resolved = await window.lift.aoResolve({ link: ao.voices?.[sources.nativeVoice]?.[epKey] || '', animeId: ao.animeId, episode: Number(epKey), translation: sources.nativeVoice }).catch(() => null);
+      const resolve = window.lift.aoResolve({ link: ao.voices?.[sources.nativeVoice]?.[epKey] || '', animeId: ao.animeId, episode: Number(epKey), translation: sources.nativeVoice }).catch(() => null);
+      const fallbackDeadline = !opts.aoVoiceExplicit && aoUrl ? (mode === 'auto' ? 5000 : exactReserveVoice ? 7500 : 0) : 0;
+      const resolved = await (fallbackDeadline ? Promise.race([resolve, wait(fallbackDeadline).then(() => null)]) : resolve);
       if (requestToken !== playRequestToken) return;
       if (resolved?.url) { officialUrl = resolved.url; officialAudio = resolved.audioIndex || 0; officialSkips = resolved.skips || []; officialDuration = resolved.duration || 0; selected = 'animeon2'; voice=sources.nativeVoice; }
       else if(opts.aoVoiceExplicit){toast('Эта озвучка сейчас недоступна');return;}
-      else if (mode === 'animeon2') toast(resolved?.error === 'AUTH_REQUIRED' ? 'Для AnimeOn 2.0 подключите аккаунт в настройках' : resolved?.reason === 'self_hosted_unavailable' ? 'AnimeOn 2.0 для этой серии не найден — включён резерв' : 'AnimeOn 2.0 сейчас недоступен — включён резерв');
+      else if (mode === 'animeon2' && exactReserveVoice) toast(resolved?.error === 'AUTH_REQUIRED' ? 'Для AnimeOn 2.0 подключите аккаунт в настройках' : resolved?.reason === 'self_hosted_unavailable' ? 'AnimeOn 2.0 для этой серии не найден — включён резерв' : 'AnimeOn 2.0 сейчас недоступен — включён резерв');
     }
-    if (!officialUrl) voice=sources.reserveVoice;
+    if (!officialUrl && mode === 'animeon2' && !exactReserveVoice && !opts._preferLuma) {
+      toast('Этой озвучки в резерве нет. Выберите другую озвучку или источник.');
+      return;
+    }
+    if (!officialUrl) voice = reserveVoice;
     if (voice && d._aoSrc && (voice !== requestedVoice || opts.aoVoiceExplicit)) d._aoSrc.voice=voice;
     if(opts.aoVoiceExplicit && officialUrl){d._aoSrc={...(d._aoSrc||{}),voice};saveWatchPref(d,ao,d._aoSrc);}
-    // Резерв Luma используется только после проверки тайтла и серии.
+    // Готовая ссылка AnimeOn уже указывает на нужную серию и озвучку.
     if (!officialUrl && isAoOnly) {
-      reserve = await lumaReserveForAnime(ao, Number(epKey)).catch(() => null);
-      if (requestToken !== playRequestToken) return;
-      let canUseDirectReserve=false;try{canUseDirectReserve=!!aoUrl&&/(^|\.)kodikplayer\.com$/i.test(new URL(aoUrl).hostname);}catch{}
-      if (mode === 'reserve' && canUseDirectReserve && !opts._preferLuma) selected = 'external';
-      else if (reserve) selected = 'luma';
-      else if (aoUrl) selected = 'external';
-      else { toast('Эта серия недоступна в резервных плеерах'); return; }
-    } else if (!officialUrl && !d.iframe_uri) {
+      if (isKodikEmbed(aoUrl) && !opts._preferLuma) selected = 'external';
+      else {
+        reserve = await lumaReserveForAnime(ao, Number(epKey)).catch(() => null);
+        if (requestToken !== playRequestToken) return;
+        if (reserve) selected = 'luma';
+        else if (aoUrl && !opts._preferLuma) selected = 'external';
+        else {
+          if (opts._preferLuma || opts._skipAnimeon2) closePlayer();
+          toast('Эта серия недоступна в резервных плеерах');
+          return;
+        }
+      }
+    } else if (!officialUrl && (mode === 'animeon2' || !d.iframe_uri)) {
       if (!aoUrl) { toast(`В озвучке «${voice}» этой серии нет`); return; }
       selected = 'external';
     }
@@ -3668,7 +3698,14 @@ async function playItem(d, seasons, season, episode, opts = {}) {
     : d._aoCurrentSeason && d.id !== watch.id && String(season) === d._aoCurrentSeason
       ? state.history.find(h => h.id === d.id && String(h.season) === '1' && String(h.episode) === String(episode)) : null;
   const resume = opts.fromStart ? null : (resumeInfo(watch.id, season, episode) || (legacyHistory ? resumeInfo(legacyHistory.id, legacyHistory.season, episode) : null));
-  playing = { d, seasons, season, episode, key, watch, ao, officialSkips, officialDuration, reserveStartTime:resume?.t||0, reserveFallback: selected === 'luma' && reserve && aoUrl ? aoUrl : '', lumaFallback: selected === 'external' && !!reserve };
+  const resumeAt = Math.max(resume?.t || 0, opts._resumeAt || 0);
+  let animeFallback = null;
+  if (selected === 'animeon2' && !opts.aoVoiceExplicit && (mode !== 'animeon2' || exactReserveVoice)) animeFallback = { ...opts, _skipAnimeon2: true };
+  if (selected === 'external' && isAoOnly && mode !== 'animeon2' && !opts._preferLuma) animeFallback = { ...opts, _preferLuma: true };
+  playing = {
+    d, seasons, season, episode, key, watch, ao, officialSkips, officialDuration, requestToken, animeFallback,
+    reserveStartTime: resumeAt, reserveFallback: selected === 'luma' && reserve && !opts._preferLuma ? aoUrl : ''
+  };
   if(d._pauseTmdb && season && episode){const requestPlaying=playing;window.lift.tmdbEpisodeDetail({id:d._pauseTmdb,season,episode}).then(details=>{if(playing===requestPlaying && details)playing.episodeInfo=details;}).catch(()=>{});}
   adActive = false;
   clearInterval(progTimer); progTimer = setInterval(captureProgress, 500);
@@ -3681,10 +3718,9 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   nativeToggle.classList.toggle('hidden', selected === 'animeon2');
   nativeToggle.classList.remove('on');
   nativeToggle.textContent = 'Интерфейс плеера';
-  if (selected === 'external') {
-    let supported = false;
-    try { supported = /(^|\.)kodikplayer\.com$/i.test(new URL(aoUrl).hostname); } catch {}
-    if (!supported) { player.classList.add('native-controls'); nativeToggle.classList.add('on'); nativeToggle.textContent = 'Вернуть управление Luma'; }
+  const needsKodik = selected === 'external' && isKodikEmbed(aoUrl);
+  if (selected === 'external' && !needsKodik) {
+    player.classList.add('native-controls'); nativeToggle.classList.add('on'); nativeToggle.textContent = 'Вернуть управление Luma';
   }
   $('.pl-loader').classList.remove('done');
   $('#plTitle').textContent = d.name;
@@ -3697,14 +3733,13 @@ async function playItem(d, seasons, season, episode, opts = {}) {
     page.hash = 'src=' + encodeURIComponent(officialUrl) + '&audio=' + officialAudio + '&voice=' + encodeURIComponent(watch.voice);
     url = page.href;
   }
-  try { const u = new URL(url); if (selected === 'luma' && season) { u.searchParams.set('season', reserve?.season || season); u.searchParams.set('episode', episode); } if (resume) u.searchParams.set('t', String(Math.floor(resume.t))); url = u.toString(); } catch {}
+  try { const u = new URL(url); if (selected === 'luma' && season) { u.searchParams.set('season', reserve?.season || season); u.searchParams.set('episode', episode); } if (resumeAt) u.searchParams.set('t', String(Math.floor(resumeAt))); url = u.toString(); } catch {}
   if (resume) toast('Продолжаем с ' + fmtTime(resume.t));
   const fr = $('#plFrame');
   const requestPlaying=playing;
-  const needsKodik=selected==='external'&&(()=>{try{return /(^|\.)kodikplayer\.com$/i.test(new URL(aoUrl).hostname)}catch{return false}})();
   requestPlaying.kodikPending=needsKodik;
   if(needsKodik)window.lift.playerResolverMute?.(true);
-  const hideLoader = () => { if(playing===requestPlaying && requestPlaying.kodikPending && !requestPlaying.kodikDirect)return; $('.pl-loader').classList.add('done'); };
+  const hideLoader = () => { if(playing!==requestPlaying || requestPlaying.kodikPending && !requestPlaying.kodikDirect)return; $('.pl-loader').classList.add('done'); };
   fr.onload = () => {if(playing===requestPlaying&&requestPlaying.kodikDirect)window.lift.playerResolverMute?.(false);setTimeout(hideLoader, 1200);};
   clearTimeout(loaderT);
   loaderT = setTimeout(() => {
@@ -3714,17 +3749,14 @@ async function playItem(d, seasons, season, episode, opts = {}) {
     requestPlaying.kodikAborted = true;
     fr.src = 'about:blank';
     window.lift.playerResolverMute?.(false);
-    if (requestPlaying.lumaFallback) {
-      toast('Резервный поток недоступен — пробуем плеер Luma');
-      playItem(d, seasons, season, episode, { ...opts, _preferLuma: true });
-    } else {
+    if (!recoverAnimePlayback(requestPlaying)) {
       $('.pl-loader').classList.add('done');
       toast('Не удалось загрузить резервный поток. Попробуйте ещё раз.');
     }
   }, needsKodik ? 20000 : 3500);
   fr.src = url;
   renderEpsBar();
-  PL.open(resume ? resume.t : 0);
+  PL.open(resumeAt);
   autoplayWatch();
 }
 window.lift.onKodikManifest?.(async ({url,frameUrl}) => {
