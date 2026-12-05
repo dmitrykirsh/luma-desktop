@@ -532,6 +532,28 @@ function alternateAnimeArtwork(src) {
     return url.href;
   } catch { return ''; }
 }
+function animeEpisodeFrames(anime, episode) {
+  return [...(anime?.episodeStillAlternatives?.[episode] || []), anime?.episodeStills?.[episode]]
+    .filter(Boolean).flatMap(src => [src, alternateAnimeArtwork(src)].filter(Boolean));
+}
+
+function setEpisodeArtwork(container, candidates) {
+  const sources = [...new Set(candidates.filter(Boolean))];
+  if (!sources.length) return;
+  container.querySelector('img')?.remove();
+  const image = new Image();
+  image.alt = '';
+  image.loading = 'lazy';
+  image.dataset.aoFallback = '1';
+  image.dataset.retry = '2';
+  let index = 0;
+  image.onerror = () => {
+    if (++index < sources.length) image.src = sources[index];
+    else image.remove();
+  };
+  image.src = sources[0];
+  container.prepend(image);
+}
 // У части фильмов на самом сайте нет постера (404): пробуем постер TMDB, затем рисуем плашку с названием
 document.addEventListener('error', (e) => {
   const img = e.target;
@@ -3008,18 +3030,7 @@ async function renderDetails(view, route, routeAlive) {
       if (aoNative) for (const card of episodeCards) {
         const episode = card.dataset.e;
         const tmdbStill = T?.episodeStills?.[episode];
-        const nativeStills = d._ao?.episodeStillAlternatives?.[episode] || [d._ao?.episodeStills?.[episode]].filter(Boolean);
-        const urls = [...(tmdbStill ? [TMG(tmdbStill, 'w500')] : []), ...nativeStills.flatMap(src => [src, alternateAnimeArtwork(src)].filter(Boolean))];
-        if (!urls.length) continue;
-        let index = 0;
-        const image = new Image();
-        image.loading = 'lazy';
-        image.alt = '';
-        image.dataset.aoFallback = '1';
-        image.dataset.retry = '2';
-        image.onerror = () => { if (++index < urls.length) image.src = urls[index]; else image.remove(); };
-        image.src = urls[index];
-        $('.episode-image', card).prepend(image);
+        setEpisodeArtwork($('.episode-image', card), [...animeEpisodeFrames(d._ao, episode), tmdbStill && TMG(tmdbStill, 'w500')]);
       }
       // AnimeOn releases use their own season numbering; do not attach TMDB episodes to them by guesswork.
       if (!T?.tmdb || T.kind !== 'tv' || isAnime(d)) return;
@@ -3823,14 +3834,38 @@ function paintPicker() {
     ${String(d.id).startsWith('ao:') && seasons.length === 1 ? '' : `<div class="pk-season-nav"><button class="pk-season-arrow" data-season-scroll="-1" aria-label="Предыдущие сезоны">‹</button><div class="pk-seasons">${seasons.map((s) => `<button class="pk-s ${s.season == cur.season ? 'on' : ''}" data-s="${s.season}" aria-pressed="${s.season == cur.season}">Сезон ${s.season}<small>${s.episodes.length}</small></button>`).join('')}</div><button class="pk-season-arrow" data-season-scroll="1" aria-label="Следующие сезоны">›</button></div>`}
     <div class="pk-summary">${cur.episodes.length} ${plural(cur.episodes.length,'серия','серии','серий')} · Сейчас: ${String(d.id).startsWith('ao:') && seasons.length === 1 ? `серия ${episode}` : `${season} сезон, серия ${episode}`}</div><div class="pk-eps pk-episode-list">${cur.episodes.map((e, i) => {
       const isCur = cur.season == season && e == episode, fin = isDone(historyId, cur.season, e), pct = fin ? 0 : progressPct(historyId, cur.season, e), watched = seen.includes(String(e)) || fin;
-      const art=d._ao?.episodeStills?.[String(e)]||playing.ao?.episodeStills?.[String(e)]||d.poster||'';
-      return `<button class="pk-e pk-episode ${isCur ? 'cur' : ''} ${watched && !isCur ? 'seen' : ''} ${fin ? 'done' : ''}" data-e="${e}" title="${isCur ? 'Сейчас смотрите' : fin ? 'Досмотрено' : watched ? 'Открывали' : 'Серия ' + e}"><span class="pk-episode-art">${art?`<img src="${esc(art)}" data-fallback="${esc(art!==d.poster?d.poster||'':'')}" alt="" loading="lazy" onerror="const fallback=this.dataset.fallback;this.dataset.fallback='';if(fallback)this.src=fallback;else this.remove()">`:''}<em>▶</em></span><span class="pk-episode-copy"><b>Серия ${e}</b><small>${isCur?'Сейчас смотрите':fin?'Просмотрена':pct?`Просмотрено ${pct}%`:''}</small></span>${pct ? `<i style="width:${pct}%"></i>` : ''}</button>`;
+      return `<button class="pk-e pk-episode ${isCur ? 'cur' : ''} ${watched && !isCur ? 'seen' : ''} ${fin ? 'done' : ''}" data-e="${e}" title="${isCur ? 'Сейчас смотрите' : fin ? 'Досмотрено' : watched ? 'Открывали' : 'Серия ' + e}"><span class="pk-episode-art"><em>▶</em></span><span class="pk-episode-copy"><b>Серия ${e}</b><small>${isCur?'Сейчас смотрите':fin?'Просмотрена':pct?`Просмотрено ${pct}%`:''}</small></span>${pct ? `<i style="width:${pct}%"></i>` : ''}</button>`;
     }).join('')}</div>`;
   $('.pk-seasons .on', $('#plPicker'))?.scrollIntoView({ block: 'nearest', inline: 'center' });
   $('.pk-e.cur', $('#plPicker'))?.scrollIntoView({ block: 'nearest' });
-  if(d._pauseTmdb&&!isAnime(d)){
-    const requested=playing,requestedSeason=String(cur.season);
-    window.lift.tmdbSeasonEpisodes({id:d._pauseTmdb,season:cur.season}).then(rows=>{if(playing!==requested||!pickerOpen()||String(pkSeason)!==requestedSeason)return;for(const row of rows||[]){const button=$(`#plPicker .pk-episode[data-e="${Number(row.number)}"]`);if(!button)continue;const title=$('.pk-episode-copy b',button),sub=$('.pk-episode-copy small',button);if(row.name)title.textContent=row.name;const detail=['Серия '+row.number,row.runtime?row.runtime+' мин.':''].filter(Boolean).join(' · ');sub.textContent=[detail,sub.textContent].filter(Boolean).join(' · ');if(row.still){let img=$('.pk-episode-art img',button);if(!img){img=document.createElement('img');img.alt='';img.loading='lazy';$('.pk-episode-art',button).prepend(img);}img.onerror=()=>{img.onerror=()=>img.remove();if(d.poster)img.src=d.poster;else img.remove();};img.src=TMG(row.still,'w500');}}}).catch(()=>{});
+  const requested = playing;
+  const list = $('.pk-episode-list', $('#plPicker'));
+  const active = () => playing === requested && list.isConnected && pickerOpen();
+  const paintFrames = anime => {
+    for (const card of $$('.pk-episode', list)) {
+      setEpisodeArtwork($('.pk-episode-art', card), [...animeEpisodeFrames(anime, card.dataset.e), d.poster]);
+    }
+  };
+  const anime = (cur.season == season && requested.ao) || (seasons.length === 1 ? d._ao : null);
+  paintFrames(anime);
+  if (!anime && d._ao) {
+    animeonForSeason(d, seasons, cur.season).then(part => { if (part && active()) paintFrames(part); }).catch(() => {});
+  }
+  const identity = tmdbIdentity(d.id);
+  const tmdbSeries = d._pauseTmdb || (identity?.kind === 'tv' ? identity.id : 0);
+  if (tmdbSeries && !isAnime(d)) {
+    window.lift.tmdbSeasonEpisodes({ id: tmdbSeries, season: cur.season }).then(rows => {
+      if (!active()) return;
+      for (const row of rows || []) {
+        const button = $(`.pk-episode[data-e="${Number(row.number)}"]`, list);
+        if (!button) continue;
+        const title = $('.pk-episode-copy b', button), sub = $('.pk-episode-copy small', button);
+        if (row.name) title.textContent = row.name;
+        const detail = ['Серия ' + row.number, row.runtime ? row.runtime + ' мин.' : ''].filter(Boolean).join(' · ');
+        sub.textContent = [detail, sub.textContent].filter(Boolean).join(' · ');
+        if (row.still) setEpisodeArtwork($('.pk-episode-art', button), [TMG(row.still, 'w500'), d.poster]);
+      }
+    }).catch(() => {});
   }
 }
 function openPicker() {

@@ -13,8 +13,9 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
   ipcMain.handle('shikimori:characters',async (_e,id)=>{try{if(!/^\d{1,9}$/.test(String(id)))return {error:'BAD_ID'};const roles=await shikiGet('animes/'+id+'/roles');if(!Array.isArray(roles))throw Error('invalid');return {items:roles.filter(x=>x.character?.id).map(x=>({id:x.character.id,name:x.character.russian||x.character.name,original:x.character.name,image:x.character.image?.preview?'https://shikimori.io'+x.character.image.preview:'',role:(x.roles||[]).includes('Main')?'Главный персонаж':'Персонаж'}))};}catch{return {error:'NETWORK'};}});
   ipcMain.handle('shikimori:character',async (_e,id)=>{try{if(!/^\d{1,9}$/.test(String(id)))return {error:'BAD_ID'};const x=await shikiGet('characters/'+id);return {id:x.id,name:x.russian||x.name,original:x.name,description:String(x.description_html||x.description||'').slice(0,30000),image:x.image?.original?'https://shikimori.io'+x.image.original:''};}catch{return {error:'NETWORK'};}});
   const HOSTS = ['https://api.animeon.cloud', 'https://api.animeon.co'];
+  const SCREENSHOT_CDN = 'https://ab18cf62-4b99-4613-a8c1-c801eda74545.selcdn.net';
   const cache = new Map();   // url -> { t, v }
-  // постеры и кадры (/media/anime/poster/…) отдаёт тот же API-домен, что и данные
+  // Постеры и старые JPEG-кадры обслуживаются API-доменом.
   const media = () => getStore().animeonHost || HOSTS[0];
 
   const abs = (u) => {
@@ -63,13 +64,22 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
     return genres.length ? genres : genreNames(item.material_data?.anime_genres);
   }
 
-  function episodeArtwork(id, episode, images) {
-    const sources = [...new Set(images.filter(url => typeof url === 'string').map(abs).filter(url => /^https:\/\//i.test(url)))].slice(0, 5);
-    return [...new Set(sources.flatMap(source => {
-      const asset = /^https:\/\/api\.animeon\.(?:cloud|co)\/media\/vst\/(?<id>\d+)\/(?<episode>\d+)\/[\w-]+\/(?<frame>\d+)\.webp(?:[?#].*)?$/i.exec(source)?.groups;
-      if (!asset || asset.id !== String(id) || asset.episode !== episode || Number(asset.frame) < 1) return [source];
-      return [source, abs(`/media/anime/screenshot/${id}/${episode}_${Number(asset.frame) - 1}.jpg`)];
-    }))];
+  function episodeArtwork(id, episode, raw) {
+    const source = abs(raw);
+    if (!/^https:\/\//i.test(source)) return [];
+    let url;
+    try { url = new URL(source); } catch { return []; }
+    const provider = HOSTS.includes(url.origin) || url.origin === SCREENSHOT_CDN;
+    if (!provider) return [source];
+    const asset = /^\/(?:media\/)?vst\/(?<id>\d+)\/(?<episode>\d+)\/[\w-]+\/(?<frame>\d+)\.webp$/i.exec(url.pathname)?.groups;
+    const legacy = /^\/media\/anime\/screenshot\/(?<id>\d+)\/(?<episode>\d+)_\d+\.jpg$/i.exec(url.pathname)?.groups;
+    const expectedId = /^\d+$/.test(String(id)) ? String(id) : '';
+    const identified = asset || legacy;
+    if (identified && (identified.episode !== episode || (expectedId && identified.id !== expectedId))) return [];
+    if (!asset) return [source];
+    const cdn = SCREENSHOT_CDN + url.pathname.replace(/^\/media\//, '/') + url.search;
+    const jpeg = expectedId && Number(asset.frame) > 0 ? abs(`/media/anime/screenshot/${id}/${episode}_${Number(asset.frame) - 1}.jpg`) : '';
+    return [...new Set([cdn, jpeg, source].filter(Boolean))];
   }
 
   // нормализация полной карточки тайтла в компактный вид для рендерера
@@ -86,10 +96,12 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
     const faq = Array.isArray(seo.faq) ? seo.faq.filter(x => typeof x?.q === 'string' && x.q.trim() && typeof x?.a === 'string' && x.a.trim()).slice(0,12).map(x=>({question:x.q.trim().slice(0,500),answer:x.a.trim().slice(0,4000)})) : [];
     const voices = {};
     const epSet = new Set();
-    const stills = [...new Set(Object.values(c.episode_screenshots || {})
-      .flatMap((items) => Array.isArray(items) ? items : [])
-      .map(abs)
-      .filter(Boolean))].slice(0, 12);
+    const episodeFrames = Object.entries(c.episode_screenshots || {})
+      .filter(([episode, images]) => /^\d+$/.test(episode) && Array.isArray(images))
+      .map(([episode, images]) => [episode, [...new Set(images.filter(url => typeof url === 'string'))]
+        .slice(0, 5).map(url => episodeArtwork(artworkId, episode, url)).filter(urls => urls.length)])
+      .filter(([, frames]) => frames.length);
+    const stills = [...new Set(episodeFrames.flatMap(([, frames]) => frames.map(urls => urls[0])))].slice(0, 12);
     for (const [voice, v] of Object.entries(tr)) {
       const eps = (v && v.episodes) || {};
       const map = {};
@@ -142,11 +154,8 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
       kodikId: c.kodik_id || '',
       trailer: c.trailer_id || '',
       stills,                 // кадры серий для «живого» фона карточки
-      episodeStills: Object.fromEntries(Object.entries(c.episode_screenshots || {}).filter(([ep, images]) => /^\d+$/.test(ep) && Array.isArray(images) && images.length).map(([ep, images]) => [ep, abs(images[0])]).filter(([, url]) => /^https:\/\//i.test(url))),
-      episodeStillAlternatives: Object.fromEntries(Object.entries(c.episode_screenshots || {})
-        .filter(([ep, images]) => /^\d+$/.test(ep) && Array.isArray(images))
-        .map(([ep, images]) => [ep, episodeArtwork(artworkId, ep, images)])
-        .filter(([, images]) => images.length)),
+      episodeStills: Object.fromEntries(episodeFrames.map(([episode, frames]) => [episode, frames[0][0]])),
+      episodeStillAlternatives: Object.fromEntries(episodeFrames.map(([episode, frames]) => [episode, [...new Set(frames.flat())]])),
       episodesAvailable: c.episodes_available || episodes.length,
       episodes,                 // [1,2,…] — объединение серий всех озвучек
       voices,                   // { 'AniDUB': { '1': 'https://kodikplayer.com/…', … } }
