@@ -1,9 +1,9 @@
 'use strict';
 /* ================= Телевизор ================= */
 const TVS = {
-  scope: 'rutube', country: '', cat: 'Все', q: '', channels: [], byId: new Map(), errors: [], lists: null, guide:localStorage.getItem('luma.tv.view')!=='cards',
+  scope: 'rutube', country: '', cat: 'Все', q: '', channels: [], byId: new Map(), errors: [], lists: null, rutubeFallback: false, guide:localStorage.getItem('luma.tv.view')!=='cards',
   epg: {}, alias: {}, worldEpg:{}, epgAt: 0, epgBusy: false, epgErr: '', guideOffset:0,
-  hls: null, cur: null, srcIdx: 0, timers: {}, shown: 0, tick: null
+  hls: null, cur: null, srcIdx: 0, sourceTries: 0, timers: {}, shown: 0, tick: null
 };
 const TV_SCOPES = [['rutube', 'Rutube'], ['stable', 'Стабильные'], ['all', 'Все каналы'], ['wide', 'По странам'], ['mine', 'Мои плейлисты']];
 const tvTok = (o) => btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -216,10 +216,22 @@ async function renderTv(view, route, alive) {
   if(route.category) TVS.cat=route.category;
   // сохранённый раздел «Мои плейлисты» без единого включённого плейлиста не показываем пустым
   if (TVS.scope === 'mine' && !route.scope && !lists.custom.some((c) => c.enabled)) TVS.scope = 'stable';
-  const [chs] = await Promise.all([window.lift.tvChannels(TVS.scope), tvLoadEpg().catch(() => {})]);
+  const force = route.forceChannels === true;
+  let [chs] = await Promise.all([window.lift.tvChannels(TVS.scope, force), tvLoadEpg().catch(() => {})]);
   if (!alive()) return;
+  TVS.rutubeFallback = false;
+  if (TVS.scope === 'rutube' && !chs.channels?.length) {
+    const fallback = await window.lift.tvChannels('all', force);
+    if (!alive()) return;
+    if (fallback.channels?.length) {
+      chs = fallback;
+      TVS.scope = 'all';
+      TVS.rutubeFallback = true;
+    }
+  }
   TVS.lists = lists; TVS.errors = (chs && chs.errors) || [];
   if (chs.error) { view.innerHTML = '<div class="empty"><h3>Не получилось загрузить каналы</h3>Проверьте интернет и попробуйте ещё раз<br><br><button class="btn primary" id="tvRetry">Повторить</button></div>'; $('#tvRetry').onclick = () => render(currentRoute); return; }
+  if (force) window.lift.tvEpgRefresh().catch(() => {});
   TVS.channels = chs.channels; TVS.byId = new Map(TVS.channels.map((c) => [c.id, c]));
   if(TVS.scope==='wide'&&(TVS.country||route.category))tvWorldEpgLoad(TVS.country?[TVS.country]:['us','gb','ca']);
   if (route.ch && TVS.byId.has(route.ch)) return tvWatch(view, route, alive);
@@ -244,11 +256,22 @@ function tvWireHeader(view) {
   $$('button', seg).forEach((b) => {const selected=b.dataset.s===TVS.scope;b.classList.toggle('on',selected);b.setAttribute('aria-pressed',String(selected));});
   requestAnimationFrame(() => { try { segIndicator(seg); } catch {} });
   setTimeout(() => { try { segIndicator(seg); } catch {} }, 150);
-  seg.onclick = (e) => { const b = e.target.closest('button'); if (!b || b.dataset.s === TVS.scope) return; state.tvPrefs.scope = b.dataset.s; persist('tvPrefs'); TVS.cat = 'Все'; go({ name: 'tv', scope: b.dataset.s }, { replace: true }); };
+  seg.onclick = (e) => {
+    const scope = e.target.closest('button')?.dataset.s;
+    if (!scope || scope === TVS.scope) return;
+    state.tvPrefs.scope = scope;
+    persist('tvPrefs');
+    TVS.cat = 'Все';
+    if (currentRoute.scope === scope) render(currentRoute);
+    else go({ name: 'tv', scope }, { replace: true });
+  };
   $('#tvManage').onclick = () => openTvPlaylists();
   $('#tvGuideToggle').onclick=()=>{TVS.guide=!TVS.guide;localStorage.setItem('luma.tv.view',TVS.guide?'guide':'cards');TVS.guideSelectedStart=null;render(currentRoute);};
   const cb = $('#tvCountry'); if (cb) cb.onclick = () => { TVS.country = ''; state.tvPrefs.country = ''; persist('tvPrefs'); TVS.cat = 'Все'; TVS.q = ''; tvRerender(); };
-  $('#tvRefresh').onclick = async () => { toast('Обновляем плейлисты и телепрограмму…'); await window.lift.tvListRefresh(); render(currentRoute); };
+  $('#tvRefresh').onclick = () => {
+    toast('Обновляем плейлисты и телепрограмму…');
+    render({ ...currentRoute, forceChannels: true });
+  };
 }
 
 async function tvBrowse(view, alive) {
@@ -283,7 +306,10 @@ async function tvBrowse(view, alive) {
     shown = Math.min(PAGE, list.length);
     return html + `<div class="tv-grid" id="tvGrid">${list.slice(0, shown).map((c, i) => tvCard(c, Math.min(i, 14))).join('')}</div><div id="tvMore"></div>`;
   };
-  view.innerHTML = tvHeader() + (TVS.errors.length ? `<p class="hint bad" style="padding:0 32px">Не загрузился список: ${esc(TVS.errors.map((e) => e.list).join(', '))}. Показаны сохранённые данные, если они есть.</p>` : '') + '<div id="tvBody"></div>';
+  view.innerHTML = tvHeader() +
+    (TVS.rutubeFallback ? '<p class="hint tv-scope-notice" role="status">Rutube недоступен. Показаны все каналы.</p>' : '') +
+    (TVS.errors.length ? `<p class="hint bad tv-scope-notice">Не загрузился список: ${esc(TVS.errors.map((e) => e.list).join(', '))}. Показаны сохранённые данные, если они есть.</p>` : '') +
+    '<div id="tvBody"></div>';
   tvWireHeader(view);
   // догрузка больших списков по мере прокрутки
   const io = new IntersectionObserver((en) => {
@@ -338,7 +364,7 @@ function tvWatch(view, route, alive) {
       <button class="pill tv-back" id="tvBack">${TVI.back}Все каналы</button>
       <div class="tv-stage active" id="tvStage">
         <video id="tvVideo" playsinline></video>
-        <div class="tv-top"><div class="tv-chname" id="tvChName"></div><button class="tv-iconbtn" id="tvFavBtn" title="В избранное">${TVI.star}</button></div>
+        <div class="tv-top"><div class="tv-chname" id="tvChName"></div><button type="button" class="pill tv-source" id="tvSource" title="Следующий источник" hidden></button><button class="tv-iconbtn" id="tvFavBtn" title="В избранное">${TVI.star}</button></div>
         <button class="tv-center" id="tvCenter" aria-label="Пауза/воспроизведение"></button>
         <div class="tv-status" id="tvStatus"></div>
         <div class="tv-bottom">
@@ -459,29 +485,34 @@ function tvStop() {
   tvTeardown(); document.getElementById('tvPipHolder')?.remove(); clearInterval(TVS.tick); TVS.cur = null;
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
-function tvNext(reason) {
+function tvNext() {
   const ch = TVS.cur; if (!ch) return;
-  if (TVS.srcIdx + 1 < ch.sources.length) { tvStatus('loading', 'Пробуем другой источник…'); tvStart(ch, TVS.srcIdx + 1); }
+  if (TVS.sourceTries < ch.sources.length - 1) tvStart(ch, (TVS.srcIdx + 1) % ch.sources.length, TVS.sourceTries + 1);
   else { tvTeardown(); tvStatus('error', 'Канал сейчас недоступен'); }
 }
-async function tvStart(ch, srcIdx) {
+async function tvStart(ch, srcIdx, sourceTries = 0) {
   tvTeardown(); TVS.cur = ch; TVS.srcIdx = srcIdx;
+  TVS.sourceTries = sourceTries;
   const generation = TVS.generation;
   const v = $('#tvVideo'); if (!v) return;
+  const sourceButton = $('#tvSource');
+  sourceButton.hidden = ch.sources.length < 2;
+  sourceButton.textContent = `Источник ${srcIdx + 1} из ${ch.sources.length}`;
+  sourceButton.setAttribute('aria-label', `Следующий источник. Сейчас ${srcIdx + 1} из ${ch.sources.length}`);
   buildQuality(null);
   let src = ch.sources[srcIdx];
-  if (!src) return tvNext('no-source');
-  tvStatus('loading', srcIdx ? 'Пробуем другой источник…' : 'Загружаем поток…');
+  if (!src) return tvNext();
+  tvStatus('loading', sourceTries ? 'Пробуем другой источник…' : 'Загружаем поток…');
   if (src.kind === 'rutube') {
     const stream = await window.lift.rutubeStream(src.id).catch(() => null);
     if (generation !== TVS.generation || TVS.cur !== ch || TVS.srcIdx !== srcIdx) return;
-    if (!stream) return tvNext('rutube-unavailable');
+    if (!stream) return tvNext();
     src = { ...src, url:stream };
   }
-  if (/\.mpd(\?|#|$)/i.test(src.url)) return tvNext('dash');                        // DASH пока не поддерживается: идём к следующему источнику
+  if (/\.mpd(\?|#|$)/i.test(src.url)) return tvNext();
   v.volume = state.tvPrefs.vol ?? 1; v.muted = !!state.tvPrefs.muted; tvPaintVol();
   const url = tvUrl(src); let netTries = 0, mediaTries = 0;
-  if (/\.(mp4|webm|mp3|aac|ogg|m4a)(\?|#|$)/i.test(src.url)) { v.src = url; v.play().catch(() => {}); }
+  if (/\.(mp4|ts|mkv|avi|webm|mp3|aac|ogg|m4a)(\?|#|$)/i.test(src.url)) { v.src = url; v.play().catch(() => {}); }
   else if (window.Hls && Hls.isSupported()) {
     const h = new Hls({ maxBufferLength: 24, backBufferLength: 20, liveSyncDurationCount: 3, manifestLoadingTimeOut: 15000, levelLoadingTimeOut: 15000, fragLoadingTimeOut: 25000, manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 3 });
     h.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -494,15 +525,15 @@ async function tvStart(ch, srcIdx) {
     h.on(Hls.Events.ERROR, (_e, d) => {
       if (generation !== TVS.generation || !d.fatal) return;
       const code = d.response && d.response.code;
-      if (code === 404 || code === 403 || code === 410 || code === 401) return tvNext(d.details);   // сервер явно отказал: повторы бесполезны
+      if (code === 404 || code === 403 || code === 410 || code === 401) return tvNext();
       if (d.type === Hls.ErrorTypes.NETWORK_ERROR && netTries++ < 1) { h.startLoad(); return; }
       if (d.type === Hls.ErrorTypes.MEDIA_ERROR && mediaTries++ < 2) { h.recoverMediaError(); return; }
-      tvNext(d.details);
+      tvNext();
     });
     h.loadSource(url); h.attachMedia(v); TVS.hls = h;
   } else { v.src = url; v.play().catch(() => {}); }
   clearTimeout(TVS.timers.wd);
-  TVS.timers.wd = setTimeout(() => { if (TVS.cur === ch && TVS.srcIdx === srcIdx && !TVS.started) tvNext('timeout'); }, 18000);
+  TVS.timers.wd = setTimeout(() => { if (generation === TVS.generation && !TVS.started) tvNext(); }, 18000);
 }
 // учёт просмотров: канал попадает в «недавние» после 10 секунд просмотра, время копится каждые 15 секунд
 function tvOnPlaying() {
@@ -604,11 +635,11 @@ function tvBindPlayer(view, alive) {
     tvStatus('loading', 'Буферизация…');
     const generation = TVS.generation;
     TVS.timers.stall = setTimeout(() => {
-      if (generation === TVS.generation) tvNext('buffering-timeout');
+      if (generation === TVS.generation) tvNext();
     }, 20000);
   });
   v.addEventListener('canplay', () => { tvClearStall(); if (TVS.started) tvStatus('', ''); });
-  v.addEventListener('error', () => { if (!TVS.hls && v.error && TVS.cur) tvNext('native-error'); });
+  v.addEventListener('error', () => { if (!TVS.hls && v.error && TVS.cur) tvNext(); });
   v.addEventListener('volumechange', tvPaintVol);
   v.addEventListener('click', toggle);
   v.addEventListener('dblclick', () => tvFullscreen());
@@ -617,6 +648,10 @@ function tvBindPlayer(view, alive) {
   $('#tvVol').oninput = (e) => { v.muted = false; v.volume = +e.target.value; state.tvPrefs.vol = v.volume; state.tvPrefs.muted = false; persist('tvPrefs'); };
   $('#tvLive').onclick = () => { if (TVS.hls && TVS.hls.liveSyncPosition) v.currentTime = TVS.hls.liveSyncPosition; v.play().catch(() => {}); };
   $('#tvFs').onclick = tvFullscreen;
+  $('#tvSource').onclick = () => {
+    const ch = TVS.cur;
+    if (ch?.sources.length > 1) tvStart(ch, (TVS.srcIdx + 1) % ch.sources.length);
+  };
   $('#tvPip').onclick = () => { if (document.pictureInPictureElement) document.exitPictureInPicture(); else v.requestPictureInPicture?.().catch(() => toast('Картинка в картинке недоступна для этого потока')); };
   qualityButton.onclick = () => { tvSetQualityMenu(!qualityOpen()); wake(); };
   qualityMenu.addEventListener('click', wake);

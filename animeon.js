@@ -55,6 +55,13 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
     const fromDate = Number(String(md.aired_at || c?.aired_at || '').slice(0, 4));
     return Number.isInteger(fromDate) && fromDate >= 1900 && fromDate <= 2200 ? fromDate : 0;
   };
+  const genreNames = values => Array.isArray(values)
+    ? [...new Set(values.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean))]
+    : [];
+  function animeGenres(item) {
+    const genres = genreNames(item.genres);
+    return genres.length ? genres : genreNames(item.material_data?.anime_genres);
+  }
 
   function episodeArtwork(id, episode, images) {
     const sources = [...new Set(images.filter(url => typeof url === 'string').map(abs).filter(url => /^https:\/\//i.test(url)))].slice(0, 5);
@@ -122,7 +129,7 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
       poster: abs(c.anime_poster || c.poster || md.anime_poster || ''),
       description: c.description || md.anime_description || md.description || '',
       highlights, faq,
-      genres: c.genres || md.anime_genres || [],
+      genres: animeGenres(c),
       duration: md.duration || 0,
       mpaa: md.rating_mpaa || '',
       studios: md.anime_studios || [],
@@ -177,8 +184,35 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
     rating: Number(it.rating) || Number(it.material_data?.shikimori_rating) || 0,
     kpRating: Number(it.material_data?.kinopoisk_rating) || 0,
     imdbRating: Number(it.material_data?.imdb_rating) || 0,
-    genres: it.genres || it.material_data?.anime_genres || [], status: it.status || ''
+    genres: animeGenres(it), status: it.status || ''
   });
+
+  // TMDB continuity is attached only to one verified AnimeOn title.
+  async function matchExact({ name, origin, year, type }) {
+    const releaseYear = Number(year);
+    if (!Number.isInteger(releaseYear) || releaseYear < 1900 || releaseYear > 2200 || ![6, 7].includes(type)) return null;
+    const queries = [...new Map([name, origin].filter(value => typeof value === 'string' && normSpace(value))
+      .map(value => [normSpace(value), value])).values()];
+    const names = new Set(queries.map(normSpace));
+    const titleMatches = values => values.some(value => names.has(normSpace(value)));
+    const lists = await Promise.all(queries.map(query => aget('/api/anime?limit=12&search=' + encodeURIComponent(query), 120000)));
+    const candidates = new Set();
+    for (const item of lists.flatMap(list => list.items || [])) {
+      if (!item || yearOf(item) !== releaseYear) continue;
+      const kind = String(item.kind || item.material_data?.anime_kind || '').toLowerCase();
+      if (KIND_TYPE[kind] !== type || kind === 'music') continue;
+      const aliases = String(item.other_title || '').split(/\s*\/\s*/);
+      if (titleMatches([item.title, item.title_orig, item.material_data?.anime_title, item.material_data?.title_en, ...aliases]) &&
+          typeof item.anime_url === 'string' && /^[a-z\d][a-z\d_-]{0,179}$/i.test(item.anime_url)) candidates.add(item.anime_url);
+    }
+    if (candidates.size !== 1) return null;
+    const [slug] = candidates;
+    const anime = normalize(await aget('/api/anime/' + encodeURIComponent(slug), 600000));
+    if (!anime) return null;
+    const current = anime.franchise?.nodes?.find(node => String(node.id) === String(anime.franchise.currentId));
+    return anime.slug === slug && anime.year === releaseYear && anime.type === type &&
+      titleMatches([anime.title, anime.titleOrig, ...anime.aliases, current?.name]) ? anime : null;
+  }
 
   // поиск тайтла по названию и году: выбираем лучшего кандидата из выдачи
   async function match({ name, origin, year }) {
@@ -205,7 +239,10 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
     return normalize(await aget('/api/anime/' + best.slug, 600000));
   }
 
-  ipcMain.handle('animeon:match', async (_e, q) => { try { return await match(q || {}); } catch { return null; } });
+  ipcMain.handle('animeon:match', async (_e, q) => {
+    try { return await (q?.exact === true ? matchExact(q) : match(q || {})); }
+    catch { return null; }
+  });
   ipcMain.handle('animeon:info', async (_e, slug, fresh = false) => {
     try { return normalize(await aget('/api/anime/' + encodeURIComponent(String(slug || '')), fresh ? 0 : 600000)); } catch { return null; }
   });

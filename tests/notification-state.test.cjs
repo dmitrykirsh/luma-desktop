@@ -12,6 +12,18 @@ test('a notification stays read after merging an older unread copy or a duplicat
   assert.deepEqual(mergeNotifications([stale], [alreadyRead]), [alreadyRead]);
 });
 
+test('legacy TV episode notices merge with their Windows counterparts and stay read', () => {
+  const tv = [
+    { id: 'ao:demo:4,3', at: 10, read: true, routeId: 'ao:demo' },
+    { id: 'luma:12:2:4,2:3', at: 11, read: false, routeId: 12 },
+  ];
+  const pc = [
+    { id: 'episodes:ao:demo:3,4', at: 13, read: false, slug: 'demo' },
+    { id: 'episodes:luma:12:2:3,2:4', at: 14, read: true, routeId: 12 },
+  ];
+  assert.deepEqual(mergeNotifications(tv, pc), [pc[1], { ...pc[0], read: true }]);
+});
+
 test('a stale notification snapshot cannot discard aired episodes or restore a consumed reminder', () => {
   const local = { test: [1, 3], 'luma:12': ['1:1', '1:3'], 'air:test': '', 'schedule:luma:12': { none: true, checkedAt: 20 } };
   const incoming = { test: [1, 2], 'luma:12': ['1:1', '1:2'], 'air:test': '2026-12-01T12:00:00Z',

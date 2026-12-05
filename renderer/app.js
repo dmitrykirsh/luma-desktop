@@ -337,6 +337,7 @@ function aoListToLuma(c) {
     kp_rating: c.kpRating || 0, imdb_rating: c.imdbRating || 0, shikimori_rating:c.rating || 0, quality: '', episodes: {}, parts: [], people: {}, views: 0,
     info: { genre: c.genres || [], name_eng: c.titleOrig }, _ao: null };
 }
+const isAnimeTitle = d => [6, 7].includes(Number(d.type)) || Boolean(isTmdbAnime(d._tmdb));
 const isAnime = d => [6, 7].includes(d.type) && !tmdbIdentity(d.id);
 // Старое глобальное `ao.voice` читается один раз при миграции в getWatchPref;
 // дальше выбор хранится у конкретного тайтла в state.watchPrefs.
@@ -783,7 +784,7 @@ async function checkEpisodeNotifications(force = false) {
     notificationSnapshot[airKey] = ao.nextEpisodeAt && Date.parse(ao.nextEpisodeAt) > Date.now() ? ao.nextEpisodeAt : (previousAir && Date.parse(previousAir) > Date.now() ? previousAir : '');
     const episodes = [...new Set(ao.episodes.map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
     const added = recordNotificationEpisodes(slug, episodes);
-    if (added.length) addNotification({ id: `episodes:ao:${slug}:${added.join(',')}`, slug, title: ao.title || item.name, poster: ao.poster || item.poster, text: `На AnimeOn появились серии: ${added.join(', ')}`, at: Date.now(), read: false });
+    if (added.length) addNotification({ id: `episodes:ao:${slug}:${added.map(String).sort().join(',')}`, slug, title: ao.title || item.name, poster: ao.poster || item.poster, text: `На AnimeOn появились серии: ${added.join(', ')}`, at: Date.now(), read: false });
 
   }
   const series = new Map();
@@ -797,7 +798,7 @@ async function checkEpisodeNotifications(force = false) {
     if (!data?.episodes || typeof data.episodes !== 'object' || Array.isArray(data.episodes)) continue;
     const episodes = Object.entries(data.episodes).flatMap(([season, list]) => Array.isArray(list) ? list.map((episode) => `${season}:${episode}`) : []);
     const added = recordNotificationEpisodes(`luma:${id}`, episodes);
-    if (added.length) addNotification({ id: `episodes:luma:${id}:${added.join(',')}`, routeId: Number(id), title: data.name || item.name, poster: data.poster || item.poster, text: `Новые серии: ${added.map((s) => s.replace(':', '×')).join(', ')}`, at: Date.now(), read: false });
+    if (added.length) addNotification({ id: `episodes:luma:${id}:${[...added].sort().join(',')}`, routeId: Number(id), title: data.name || item.name, poster: data.poster || item.poster, text: `Новые серии: ${added.map((s) => s.replace(':', '×')).join(', ')}`, at: Date.now(), read: false });
   }
   // TMDB provides calendar dates rather than a release time. Check only when
   // the application is open and do not invent an exact hour or availability.
@@ -2306,7 +2307,8 @@ async function renderDetails(view, route, routeAlive) {
     const match = remembered ? { slug: remembered.aoSlug } : await window.lift.aoMatch({ name:d.name, origin:d.origin_name || d.info?.name_eng, year:d.year }).catch(() => null);
     if (!alive()) return;
     const norm = s => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/\s*\[(?:тв|tv)[-\s]*\d+\]/gi, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-    const exact = remembered || (match && (norm(match.title) === norm(d.name) || (norm(match.titleOrig) && norm(match.titleOrig) === norm(d.origin_name || d.info?.name_eng))) && (!match.year || !d.year || Math.abs(Number(match.year)-Number(d.year)) <= 1));
+    const matchNames = [match?.title, match?.titleOrig, ...(match?.aliases || [])].map(norm).filter(Boolean);
+    const exact = remembered || (match && [norm(d.name), norm(d.origin_name || d.info?.name_eng)].some(name => matchNames.includes(name)) && (!match.year || !d.year || Math.abs(Number(match.year)-Number(d.year)) <= 1));
     if (match?.slug && exact) {
       const legacy = state.history.find(h => String(h.id) === String(d.id) || String(h.routeId) === String(d.id));
       const mapped = !remembered && legacy?.season ? animeonSeasonSlugs(match, seasonsOf(d)).get(String(legacy.season)) : '';
@@ -2366,6 +2368,7 @@ async function renderDetails(view, route, routeAlive) {
   const hasAnimeAir = Number.isFinite(animeAir) && animeAir > Date.now();
   let people = d.people || {};
   let nativeDetails = null;
+  let matchedAnimeon = null;
   let tmdbInfo = inf, tmdbPeople = people;
   const last = lastH;
   const list = (a) => (Array.isArray(a) && a.length ? a.join(', ') : '');
@@ -2378,7 +2381,19 @@ async function renderDetails(view, route, routeAlive) {
       + (inf.country || []).slice(0, 2).map(country => `<span class="chip">${esc(country)}</span>`).join('')
       + (d.quality ? `<span class="chip">${esc(d.quality)}</span>` : '');
   };
-  const genresMarkup = () => (inf.genre || []).map(g => `<button class="chip genre" data-genre="${esc(g)}" data-sec="${SEC_BY_TYPE[d.type] || 'films'}" title="Популярное в жанре «${esc(g)}»">${esc(g)}</button>`).join('');
+  const genresMarkup = () => {
+    const anime = isAnimeTitle(d);
+    const genres = anime ? (d._ao || matchedAnimeon)?.genres : inf.genre;
+    const section = anime ? 'anime' : SEC_BY_TYPE[d.type] || 'films';
+    return (genres || []).map(genre => `<button type="button" class="chip genre" data-genre="${esc(genre)}" data-sec="${section}" title="Популярное в жанре «${esc(genre)}»">${esc(genre)}</button>`).join('');
+  };
+  const initialGenres = genresMarkup();
+  function paintDetailGenres() {
+    const row = $('#detailGenres', view);
+    const chips = genresMarkup();
+    row.innerHTML = chips;
+    row.classList.toggle('hidden', !chips);
+  }
   const ratingsMarkup = () => {
     const kp = Number(d.kp_rating), im = Number(d.imdb_rating), tmdbRating = Number(T?.rating);
     return `${kp ? `<span class="rate kp ${rateClass(kp)}" title="Кинопоиск">${brandIcon('kp')}<b>${kp.toFixed(1)}</b></span>` : ''}
@@ -2404,7 +2419,7 @@ async function renderDetails(view, route, routeAlive) {
         ${d._aoSeasonLoadIncomplete ? '<div class="hint">Не удалось достоверно объединить все сезоны. Другие части доступны в порядке франшизы.</div>' : ''}
         <div id="episodeCountdownSlot" style="--i:2"></div>
         <div class="meta" id="detailMeta" style="--i:3">${metaLine()}</div>
-        <div class="meta" id="detailGenres" style="--i:4;margin-top:12px">${genresMarkup()}</div>
+        <div class="meta${initialGenres ? '' : ' hidden'}" id="detailGenres" style="--i:4;margin-top:12px">${initialGenres}</div>
         <div class="hint" id="tmdbHint" style="--i:5;margin:10px 0 0" hidden></div>
         <div class="det-rates" style="--i:5">${ratingsMarkup()}</div>
         <div class="det-slogan" style="--i:6"${sloganText() ? '' : ' hidden'}>${esc(sloganText())}</div>
@@ -2605,6 +2620,7 @@ async function renderDetails(view, route, routeAlive) {
     const row = $('#aoSrcRow'); if (!row || row.dataset.done) return;
     row.dataset.done = '1';
     d._ao = c;
+    paintDetailGenres();
     if (!c.voiceNames.length && !c.selfHosted?.available) { if (aoNative) row.innerHTML = '<div class="hint">На Animeon видео пока не появилось</div>'; else row.remove(); return; }
     if (!d._aoSrc) d._aoSrc = getWatchPref(d, c, aoNative);
     row.innerHTML = `<div class="source-switch"><span>Источник</span><div class="seg" id="aoSrcSeg"><button data-mode="auto" class="${d._aoSrc.mode === 'auto' ? 'on' : ''}">Авто</button><button data-mode="animeon2" class="${d._aoSrc.mode === 'animeon2' ? 'on' : ''}">AnimeOn 2.0</button><button data-mode="reserve" class="${d._aoSrc.mode === 'reserve' ? 'on' : ''}">Резерв</button></div></div>`
@@ -2632,12 +2648,12 @@ async function renderDetails(view, route, routeAlive) {
     return [...entries.values()].sort((a, b) => a.season - b.season);
   }
   let linkedFranchise = [], standaloneHasFranchise = false;
-  const hasMediaFranchise = () => !isAnime(d) && (Boolean(T?.collectionId) || standaloneHasFranchise || linkedFranchise.length > 0 || franchiseSeasons().length > 1);
+  const hasMediaFranchise = () => !isAnimeTitle(d) && (Boolean(T?.collectionId) || standaloneHasFranchise || linkedFranchise.length > 0 || franchiseSeasons().length > 1);
 
   /* вкладки */
-  const tabs = [{ k: 'about', t: isAnime(d) ? 'Об аниме' : d.type === 4 ? 'О шоу' : [3, 5].includes(Number(d.type)) || isSerial ? 'О сериале' : 'О фильме' }];
+  const tabs = [{ k: 'about', t: isAnimeTitle(d) ? 'Об аниме' : d.type === 4 ? 'О шоу' : [3, 5].includes(Number(d.type)) || isSerial ? 'О сериале' : 'О фильме' }];
   if (isSerial) tabs.push({ k: 'eps', t: 'Серии' });
-  if (isAnime(d) || hasMediaFranchise()) tabs.push({ k: 'franchise', t: 'Порядок франшизы' });
+  if (isAnimeTitle(d) || hasMediaFranchise()) tabs.push({ k: 'franchise', t: 'Порядок франшизы' });
   if (isAnime(d)) tabs.push({ k: 'characters', t: 'Персонажи' });
   tabs.push({ k: 'trailers', t: 'Трейлеры' });
   if ((people.actors || []).length || (people.directors || []).length) tabs.push({ k: 'cast', t: 'Актёры' });
@@ -2650,6 +2666,19 @@ async function renderDetails(view, route, routeAlive) {
   let curSeason = availableSeason(route.detailSeason) || (d._aoCurrentSeason && d._aoCurrentSeason !== '1'
     ? d._aoCurrentSeason : availableSeason(last?.season) || d._aoCurrentSeason || seasons[0]?.season);
   const loaded = {};
+  function animeonForDetails() {
+    if (!tmdbPage) return aoPromise;
+    return (loaded.animeonDetails ||= window.lift.aoMatch({
+      name: d.name, origin: d.origin_name || inf.name_eng, year: d.year,
+      type: identity.kind === 'movie' ? 6 : 7, exact: true
+    }).catch(() => null).then(result => {
+      if (result && alive()) {
+        matchedAnimeon = result;
+        paintDetailGenres();
+      }
+      return result;
+    }));
+  }
 
   function franchiseCard({ number, title, poster, meta, progress, current = false }, attribute, value) {
     const contents = `${number ? `<span class="fnum" aria-hidden="true">${number}</span>` : ''}
@@ -2737,7 +2766,7 @@ async function renderDetails(view, route, routeAlive) {
   }
 
   async function discoverFranchiseLinks() {
-    if (isAnime(d) || !T?.wikidataId || loaded.franchiseEntity === T.wikidataId) return;
+    if (isAnimeTitle(d) || !T?.wikidataId || loaded.franchiseEntity === T.wikidataId) return;
     const entity = loaded.franchiseEntity = T.wikidataId;
     const result = await window.lift.tmdbFranchiseLinks(entity).catch(() => null);
     if (!alive() || T?.wikidataId !== entity || !result?.items?.length) return;
@@ -2747,7 +2776,7 @@ async function renderDetails(view, route, routeAlive) {
   }
 
   async function discoverStandaloneFranchise() {
-    if (isAnime(d) || T?.kind !== 'movie' || !T.wikidataId || T.collectionId || loaded.parallelCollections) return;
+    if (isAnimeTitle(d) || T?.kind !== 'movie' || !T.wikidataId || T.collectionId || loaded.parallelCollections) return;
     const id = Number(T.tmdb);
     const result = await loadParallelCollections(id);
     if (!alive() || Number(T?.tmdb) !== id || (!result?.groups?.length && !result?.standalone?.length)) return;
@@ -3006,13 +3035,12 @@ async function renderDetails(view, route, routeAlive) {
       }
     },
     async franchise() {
-      if (!isAnime(d)) { await paintMediaFranchise(); return; }
+      if (!isAnimeTitle(d)) { await paintMediaFranchise(); return; }
       body.innerHTML = '<div><div class="spin"></div></div>';
-      const ao = await Promise.resolve(aoPromise).catch(() => null);
+      const ao = await animeonForDetails();
       if (!alive() || $('#tabs .on')?.dataset.k !== 'franchise') return;
-      // хронология Animeon (веса «порядок просмотра» + даты); если её нет — как раньше через AniList
       if (ao && ao.franchise && ao.franchise.nodes.length > 1) { paintAoFranchise(ao); return; }
-      if (aoNative) { body.innerHTML = '<div class="empty"><h3>Связанные части в AnimeOn не найдены</h3></div>'; return; }
+      if (aoNative || tmdbPage) { body.innerHTML = '<div class="empty"><h3>Связанные части в AnimeOn не найдены</h3></div>'; return; }
       loaded.franchise = loaded.franchise || window.lift.animeFranchise({ name: d.name, origin: d.origin_name || inf.name_eng, year: d.year });
       const r = await loaded.franchise;
       if (!alive() || $('#tabs .on')?.dataset.k !== 'franchise') return;
@@ -3105,7 +3133,8 @@ async function renderDetails(view, route, routeAlive) {
   }
   function refreshDetailPanels() {
     if (seasons.length) ensureDetailTab('eps', 'Серии', tabs[1].k);
-    if (hasMediaFranchise()) ensureDetailTab('franchise', 'Порядок франшизы', 'trailers');
+    if (isAnimeTitle(d) || hasMediaFranchise()) ensureDetailTab('franchise', 'Порядок франшизы', 'trailers');
+    if (isAnimeTitle(d)) $('[data-k="about"]', tb).textContent = 'Об аниме';
     if (people.actors?.length || people.directors?.length) ensureDetailTab('cast', 'Актёры', tabs.some(tab => tab.k === 'shots') ? 'shots' : 'more');
     if (T?.backdrops?.length || animeStills.length) ensureDetailTab('shots', 'Кадры');
     $('[data-k="more"]', tb).textContent = T?.related?.length >= 6 ? 'Рекомендации' : 'Похожее';
@@ -3114,7 +3143,7 @@ async function renderDetails(view, route, routeAlive) {
       const tab = requestedTab;
       requestedTab = null;
       selTab(tab);
-    } else if (['about', 'cast', 'shots', 'more'].includes(selected) || (selected === 'franchise' && !isAnime(d)) || (selected === 'eps' && aoNative && T?.episodeStills)) {
+    } else if (['about', 'cast', 'shots', 'more'].includes(selected) || (selected === 'franchise' && (!isAnimeTitle(d) || !loaded.animeonDetails && tmdbPage)) || (selected === 'eps' && aoNative && T?.episodeStills)) {
       panels[selected]();
     }
   }
@@ -3138,7 +3167,7 @@ async function renderDetails(view, route, routeAlive) {
     if (T?.kind === 'tv' && !isAnime(d)) d._pauseTmdb = T.tmdb;
     $('.det-type', view).textContent = `${TYPES[d.type] || ''}${inf.age ? ' · ' + inf.age + '+' : ''}`;
     $('#detailMeta', view).innerHTML = metaLine();
-    $('#detailGenres', view).innerHTML = genresMarkup();
+    paintDetailGenres();
     $('.det-rates', view).innerHTML = ratingsMarkup();
     const slogan = $('.det-slogan', view);
     slogan.textContent = sloganText();
@@ -3155,6 +3184,7 @@ async function renderDetails(view, route, routeAlive) {
     }
     if (T?.nextEpisode) showEpisodeCountdown(T.nextEpisode);
     refreshDetailPanels();
+    if (tmdbPage && isAnimeTitle(d)) animeonForDetails();
     if (!opening) {
       discoverFranchiseLinks();
       discoverStandaloneFranchise();
@@ -3358,6 +3388,7 @@ async function renderDetails(view, route, routeAlive) {
     });
   }
   refreshArtwork();
+  if (tmdbPage && isAnimeTitle(d)) animeonForDetails();
   const lumaReady = firstLumaLookup ? resolveLumaSource(firstLumaLookup, true) : null;
   const metadataReady = fullRequest ? loadFullDetails(withDeadline(fullRequest, tm.slow ? 15000 : 8000)) : null;
   if (!metadataReady) refreshRatings();

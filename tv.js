@@ -174,6 +174,7 @@ module.exports = function initTv({ ipcMain, app, protocol, net, dialog, getStore
         const used = new Set();
         list = live.map(c => {
           if (c.sources[0].id === FIRST_CHANNEL_RUTUBE.id) {
+            used.add(FIRST_CHANNEL_ID);
             return { ...c, id: FIRST_CHANNEL_ID, tvg: FIRST_CHANNEL_ID, stable: true, sources: [...c.sources, FIRST_CHANNEL_HLS] };
           }
           const r = matches.get(nrm(c.name));
@@ -181,6 +182,10 @@ module.exports = function initTv({ ipcMain, app, protocol, net, dialog, getStore
           used.add(r.id);
           return { ...c, id: r.id, tvg: r.tvg, sources: [...c.sources, ...r.sources], stable: true };
         });
+        if (list.length && !used.has(FIRST_CHANNEL_ID)) {
+          const first = reserve.find(c => c.id === FIRST_CHANNEL_ID && c.tvg === FIRST_CHANNEL_ID);
+          if (first) list.push({ ...first, name: 'Первый канал', stable: true, sources: [FIRST_CHANNEL_RUTUBE, FIRST_CHANNEL_HLS] });
+        }
       } catch (e) { errors.push({ list:'Rutube', error:'NETWORK' }); }
     }
     else if (scope === 'stable') list = (await get({ ...BUILTIN.stable, id: 'stable', builtin: true }, '')).map((c) => ({ ...c, stable: true }));

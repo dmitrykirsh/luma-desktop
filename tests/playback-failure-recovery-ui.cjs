@@ -43,8 +43,10 @@ function testAudio() {
 }
 
 const audio = testAudio();
+let brokenRequests = 0;
 const server = createServer((req, res) => {
-  if (req.url === '/broken.mp4') {
+  if (req.url === '/broken.mp4' || req.url === '/broken-manual.mp4') {
+    brokenRequests++;
     res.writeHead(404).end();
     return;
   }
@@ -70,12 +72,37 @@ const deadline = setTimeout(() => app.exit(2), 60000);
   const channels = [
     { id: 'failed', name: 'Error then backup', group: 'Test', sources: [{ url: broken }, { url: audioUrl }] },
     { id: 'stalled', name: 'Stall then backup', group: 'Test', sources: [{ url: audioUrl }, { url: audioUrl }] },
+    { id: 'manual', name: 'Last source fails', group: 'Test', sources: [{ url: audioUrl }, { url: host + '/broken-manual.mp4' }] },
     { id: 'exhausted', name: 'No working sources', group: 'Test', sources: [{ url: broken }] }
   ];
+  let rutubeAvailable = false, epgRefreshes = 0;
+  const channelLoads = [];
   ipcMain.removeHandler('tv:channels');
-  ipcMain.handle('tv:channels', () => ({ channels, errors: [] }));
+  ipcMain.handle('tv:channels', (_e, scope, force) => {
+    channelLoads.push({ scope, force });
+    if (scope === 'rutube' && !rutubeAvailable) return { channels: [], errors: [{ list: 'Rutube' }] };
+    return { channels, errors: [] };
+  });
+  ipcMain.removeHandler('tv:epg-refresh');
+  ipcMain.handle('tv:epg-refresh', () => { epgRefreshes++; return { ok: true }; });
   ipcMain.removeHandler('rutube:stream');
   ipcMain.handle('rutube:stream', () => broken);
+
+  await js('go({name:"tv",scope:"rutube"})');
+  assert.ok(await until(() => js(`Boolean(document.querySelector('.tv-scope-notice')?.textContent.includes('Показаны все каналы')
+    && document.querySelector('#tvScope [data-s="all"][aria-pressed="true"]')
+    && document.querySelector('#tvGrid [data-guide-ch="failed"], #tvGrid [data-ch="failed"]'))`)),
+    'An unavailable Rutube list should display playable channels from All channels');
+  assert.equal(await js("state.tvPrefs.scope"), 'rutube');
+  rutubeAvailable = true;
+  await js('document.querySelector(\'#tvScope [data-s="rutube"]\').click()');
+  assert.ok(await until(() => js(`Boolean(document.querySelector('#tvScope [data-s="rutube"][aria-pressed="true"]')
+    && !document.querySelector('.tv-scope-notice'))`)), 'Clicking Rutube must retry an explicitly opened Rutube route');
+  await js('document.querySelector("#tvRefresh").click()');
+  assert.ok(await until(() => channelLoads.some(load => load.scope === 'rutube' && load.force === true) && epgRefreshes === 1),
+    'Manual refresh must request fresh playlists and EPG for the active list');
+  assert.ok(await until(() => js('Boolean(document.querySelector("#tvGrid"))')));
+
   await js('go({name:"tv",scope:"stable",ch:"failed"})');
   const tvState = () => js(`(() => {
     const video = document.querySelector('#tvVideo');
@@ -93,9 +120,31 @@ const deadline = setTimeout(() => app.exit(2), 60000);
     return state.id === 'exhausted' && state.status?.includes('error');
   }), 'Exhausted TV sources should immediately offer retry');
   assert.ok(await js('Boolean(document.querySelector("#tvRetryCh"))'));
+  assert.ok(await js('document.querySelector("#tvSource").hidden'), 'A single-source channel should hide the source control');
+
+  await js('tvSwitch("manual")');
+  assert.ok(await until(async () => (await tvState()).playing));
+  assert.equal(await js('document.querySelector("#tvSource").textContent'), 'Источник 1 из 2');
+  const requestsBeforeManualSwitch = brokenRequests;
+  await js('document.querySelector("#tvSource").click()');
+  assert.ok(await until(async () => {
+    const state = await tvState();
+    return brokenRequests > requestsBeforeManualSwitch && state.id === 'manual' && state.source === 0 && state.playing;
+  }), 'If the manually selected last source fails, playback should wrap to the first without looping');
 
   await js('tvSwitch("stalled")');
   assert.ok(await until(async () => (await tvState()).playing));
+  await js('document.querySelector("#tvSource").click()');
+  assert.ok(await until(async () => {
+    const state = await tvState();
+    return state.source === 1 && state.playing;
+  }), 'The next-source button should switch to the other working source');
+  assert.equal(await js('document.querySelector("#tvSource").textContent'), 'Источник 2 из 2');
+  await js('document.querySelector("#tvSource").click()');
+  assert.ok(await until(async () => {
+    const state = await tvState();
+    return state.source === 0 && state.playing;
+  }));
   await js(`(() => {
     const v = document.querySelector('#tvVideo');
     const standardTimeout = window.setTimeout;
@@ -139,7 +188,7 @@ const deadline = setTimeout(() => app.exit(2), 60000);
   await js('closePlayer()');
 
   assert.equal(win.isVisible(), false);
-  console.log('TV recovery, Rutube embed fallback and delayed player close passed');
+  console.log('TV catalogue and source fallback, forced refresh, Rutube embed fallback and delayed player close passed');
   clearTimeout(deadline);
   server.close();
   app.exit(0);

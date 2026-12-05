@@ -33,6 +33,7 @@ async function until(check, message, timeout = 7500) {
 const fullDetails = defer(), nativeDetails = defer(), poster = defer(), ratings = defer(), cinemeta = defer();
 const staleDetails = defer(), staleArt = defer(), staleRatings = defer();
 const odysseyInitialCheck = defer();
+const animeDetailsResponse = defer();
 const imageResponses = new Set();
 const artwork = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16"><path d="M0 0h24v16H0z" fill="#364658"/></svg>';
 const artFiles = new Map([
@@ -116,6 +117,24 @@ let retryLoads = 0;
 let odysseyOnline = false;
 const odysseySearches = [], heroSearches = new Map([[whalefall.id, []], [manWithBag.id, []]]);
 const detailsRequests = [], nativeInfoRequests = [], ratingRequests = [], cinemetaRequests = [], legacyFindRequests = [];
+const anime = {
+  id: 31910, kind: 'tv', title: 'Наруто: Ураганные хроники', origin: 'ナルト 疾風伝',
+  date: '2007-02-15', genreIds: [16], originalLanguage: 'ja',
+  genres: ['Мультфильм', 'Боевик и Приключения', 'НФ и Фэнтези'],
+  seasons: [{ season: 1, episodes: [1, 2] }, { season: 2, episodes: [1, 2] }]
+};
+const unconfirmedAnime = { ...anime, id: 99103, title: 'Аниме без точного совпадения' };
+const normalSeries = { ...anime, id: 99104, title: 'Обычный сериал', genreIds: [18], genres: ['Драма'], originalLanguage: 'en' };
+const animeSlug = 'naruto-uragannye-hroniki-1735';
+const filmSlug = 'naruto-uragannye-hroniki-2-svyazi-4437';
+const animeGenres = ['Боевые искусства', 'Приключения', 'Сёнен', 'Фэнтези', 'Экшен'];
+const animeFranchise = { slug: animeSlug, genres: animeGenres, franchise: { currentId: 1735, links: [], nodes: [
+  { id: 1735, name: anime.title, kind: 'tv', year: 2007, slug: animeSlug, inBase: true },
+  { id: 4437, name: 'Наруто: Ураганные хроники 2 — Связи', kind: 'movie', year: 2008, slug: filmSlug, inBase: true },
+  { id: 491, name: 'Наруто: Спецвыпуск', kind: 'special', year: 2008, slug: 'naruto-special-491', inBase: true }
+] } };
+const animeMatches = [];
+const animeCatalogFilters = [];
 function replace(channel, handler) {
   ipcMain.removeHandler(channel);
   ipcMain.handle(channel, handler);
@@ -134,8 +153,21 @@ replace('tmdb:media-details', async (_event, kind, id) => {
   if (id === odyssey.id) return odyssey;
   if (id === whalefall.id) return whalefall;
   if (id === manWithBag.id) return manWithBag;
+  if (id === anime.id) return anime;
+  if (id === unconfirmedAnime.id) return unconfirmedAnime;
+  if (id === normalSeries.id) return normalSeries;
   return { error: 'NOT_FOUND' };
 });
+replace('animeon:match', async (_event, args) => {
+  animeMatches.push(args);
+  if (!args.exact || args.name !== anime.title || args.year !== 2007 || args.type !== 7) return null;
+  await animeDetailsResponse.promise;
+  return animeFranchise;
+});
+replace('animeon:info', (_event, slug) => slug === filmSlug ? {
+  slug, title: animeFranchise.franchise.nodes[1].name, year: 2008, type: 6, episodes: [], voiceNames: [], genres: ['Экшен', 'Фэнтези'], franchise: null
+} : null);
+replace('animeon:catalog', (_event, query) => { animeCatalogFilters.push(query.genre); return { items: [], total: 0 }; });
 replace('tmdb:media-search', (_event, _query, filters) => ({
   items: filters.section === 'films' && filters.feed === 'recent' ? [manWithBag, whalefall, odyssey]
     : filters.section === 'films' && filters.feed === 'week' ? [manWithBag, whalefall] : [], totalPages: 1
@@ -370,7 +402,41 @@ async function run() {
   });
   await until(async () => await detailVisible() && await heading() === manWithBag.title, 'the clicked slide owns the details route');
   await js('void (playItem = window.fixtureOriginalPlay)');
-  console.log('Prepared TMDB details, artwork, navigation, Odyssey source selection and Home hero actions passed');
+
+  const openSeriesFranchise = item => state(id => go({
+    name: 'details', id: 'tmdb:tv:' + id, lookupLuma: false, detailTab: 'franchise'
+  }), item.id);
+  await openSeriesFranchise(anime);
+  await until(detailVisible, 'AnimeOn metadata does not hold the TMDB details loader');
+  const detailGenres = () => js("[...document.querySelectorAll('#detailGenres [data-genre]')].map(button => button.dataset.genre)");
+  assert.deepEqual(await detailGenres(), [], 'TMDB genre labels are hidden while AnimeOn is resolving');
+  animeDetailsResponse.release();
+  await until(() => js(`!!document.querySelector('#tabBody [data-slug="${filmSlug}"]')`), 'TMDB anime displays exact AnimeOn linked films');
+  assert.deepEqual(await detailGenres(), animeGenres);
+  assert.equal(await js("document.querySelectorAll('#tabBody [data-franchise-season]').length"), 0);
+  assert.ok(await js("document.querySelector('#tabBody').textContent.includes('Наруто: Спецвыпуск')"));
+  assert.equal(await js("document.querySelector('#tabs [data-k=eps]').textContent"), 'Серии');
+  assert.ok(await js("!!document.querySelector('#bWatchSources')"), 'AnimeOn graph should not replace the TMDB playback path');
+  assert.equal(animeMatches.filter(match => match.exact === true && match.type === 7 && match.year === 2007).length, 1,
+    'AnimeOn tags and franchise reuse the same exact match request');
+  await js(`document.querySelector('#detailGenres [data-genre="Сёнен"]').click()`);
+  await until(() => animeCatalogFilters.includes('Сёнен'), 'AnimeOn genre button opens AnimeOn with that exact filter');
+  assert.ok(await js("!!document.querySelector('[data-anime-provider].on')"));
+  await js('back()');
+  await until(() => js(`!!document.querySelector('#tabBody [data-slug="${filmSlug}"]')`), 'returning restores the anime franchise');
+  await js(`document.querySelector('#tabBody [data-slug="${filmSlug}"]').click()`);
+  await until(async () => await detailVisible() && await heading() === animeFranchise.franchise.nodes[1].name, 'franchise film opens the native AnimeOn detail');
+  assert.equal(await js('currentRoute.id'), 'ao:' + filmSlug);
+  assert.deepEqual(await detailGenres(), ['Экшен', 'Фэнтези']);
+
+  await openSeriesFranchise(unconfirmedAnime);
+  await until(() => js("document.querySelector('#tabBody')?.textContent.includes('Связанные части в AnimeOn не найдены')"), 'unmatched anime does not invent a franchise from seasons');
+  assert.equal(await js("document.querySelectorAll('#tabBody [data-franchise-season]').length"), 0);
+  assert.deepEqual(await detailGenres(), [], 'an unmatched anime does not borrow TMDB labels');
+  await openSeriesFranchise(normalSeries);
+  await until(() => js("document.querySelectorAll('#tabBody [data-franchise-season]').length === 2"), 'non-anime TV still displays its season order');
+  assert.deepEqual(await detailGenres(), ['Драма']);
+  console.log('Prepared TMDB details, artwork, navigation, source selection, Home actions and AnimeOn tags and franchise passed');
 }
 
 run().then(() => app.exit(0), error => { console.error(error); app.exit(1); });

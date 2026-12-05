@@ -16,6 +16,7 @@ test('First Channel keeps its TV identity and two playable sources across built-
   const otherUrl = 'https://example.invalid/other.m3u8';
   const officialId = 'c58f502c7bb34a8fcdd976b221fca292';
   const unrelatedId = 'a'.repeat(32);
+  let officialListing = true;
   const playlist = (url, includeOther = false) => '#EXTM3U\n' +
     '#EXTINF:-1 tvg-id="pervy" group-title="Общие",Первый канал HD\n' + url + '\n' +
     (includeOther ? '#EXTINF:-1 tvg-id="other",Другой канал\n' + otherUrl + '\n' : '');
@@ -23,7 +24,7 @@ test('First Channel keeps its TV identity and two playable sources across built-
   const net = {
     async fetch(url) {
       if (url.includes('/api/video/topic/1/')) {
-        return Response.json({ results: [live(unrelatedId), live(officialId)] });
+        return Response.json({ results: [live(unrelatedId), ...(officialListing ? [live(officialId)] : [])] });
       }
       if (url.endsWith('/IPTVstable.m3u8')) return new Response(playlist(stableUrl, true));
       if (url.endsWith('/IPTVru.m3u')) return new Response(playlist(mainUrl));
@@ -62,6 +63,12 @@ test('First Channel keeps its TV identity and two playable sources across built-
   assert.equal(rutube.filter(channel => channel.id === 'pervy').length, 1);
   assert.deepEqual(rutube.find(channel => channel.id === 'pervy').sources, [first.sources[1], first.sources[0]]);
   assert.deepEqual(rutube.find(channel => channel.id === 'rt:' + unrelatedId).sources, [{ kind: 'rutube', id: unrelatedId }]);
+
+  officialListing = false;
+  const partial = await handlers.get('tv:channels')({}, 'rutube', true);
+  assert.deepEqual(partial.errors, []);
+  assert.equal(partial.channels.filter(channel => channel.id === 'pervy').length, 1);
+  assert.deepEqual(partial.channels.find(channel => channel.id === 'pervy').sources, [first.sources[1], first.sources[0]]);
 
   const custom = await channels('mine');
   assert.deepEqual(custom.find(channel => channel.id === 'ccustom:pervy').sources.map(source => source.url), [mainUrl]);

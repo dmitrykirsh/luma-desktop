@@ -180,6 +180,7 @@ function loadStore() {
   try {
     const value = JSON.parse(fs.readFileSync(storeFile(), 'utf8'));
     store = value && typeof value === 'object' && !Array.isArray(value) ? normalizeTmdbMovieIds(value) : {};
+    if (Array.isArray(store.lumaNotifications)) store.lumaNotifications = mergeNotifications([], store.lumaNotifications);
   } catch { store = {}; }
 }
 let saveTimer;

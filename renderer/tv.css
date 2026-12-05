@@ -2,6 +2,7 @@
 .tv-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 .tv-chip{color:var(--muted);font-size:12px;font-weight:500}
 .tv-chip.busy{color:var(--text)}
+.tv-scope-notice{padding-inline:32px}
 .tv-filters{gap:10px}
 .tv-search,.tv-select{height:36px;border-radius:12px;background:var(--surface);border:1px solid var(--line);color:var(--text);padding:0 14px;font:500 13px var(--font-body);outline:0;-webkit-user-select:text;user-select:text;transition:.2s}
 .tv-search{min-width:220px}
@@ -43,13 +44,15 @@
 .tv-stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
 .tv-stage:fullscreen{border-radius:0;max-height:none;aspect-ratio:auto;box-shadow:none}
 .tv-top,.tv-bottom{position:absolute;left:0;right:0;z-index:3;padding:16px 20px;transition:opacity .4s,transform .4s var(--ease);pointer-events:none}
-.tv-top{top:0;display:flex;align-items:center;justify-content:space-between;background:linear-gradient(180deg,rgba(11,12,16,.8),transparent)}
+.tv-top{top:0;display:flex;align-items:center;gap:8px;background:linear-gradient(180deg,rgba(11,12,16,.8),transparent)}
 .tv-bottom{bottom:0;padding-top:46px;background:linear-gradient(0deg,rgba(11,12,16,.92),rgba(11,12,16,.55) 55%,transparent)}
 .tv-stage:not(.active) .tv-top:not(:has(:focus-visible)){opacity:0;transform:translateY(-12px)}
 .tv-stage:not(.active) .tv-bottom:not(:has(:focus-visible)){opacity:0;transform:translateY(12px)}
 .tv-top>button,.tv-bottom button,.tv-bottom input{pointer-events:auto}
-.tv-chname{display:flex;align-items:center;gap:12px;pointer-events:none}
-.tv-chname b{font:600 16px var(--font-body);text-shadow:0 2px 14px rgba(0,0,0,.6)}
+.tv-chname{display:flex;align-items:center;gap:12px;pointer-events:none;flex:1;min-width:0}
+.tv-chname b{font:600 16px var(--font-body);text-shadow:0 2px 14px rgba(0,0,0,.6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tv-source{flex:none;white-space:nowrap}
+.tv-source[hidden]{display:none}
 .tv-iconbtn{width:var(--control-height,36px);height:var(--control-height,36px);border-radius:var(--control-radius,10px);display:grid;place-items:center;color:var(--text);transition:background .16s;flex:none}
 .tv-iconbtn svg{width:var(--icon-size,18px);height:var(--icon-size,18px)}
 .tv-iconbtn svg.f{fill:var(--text);stroke:none}
