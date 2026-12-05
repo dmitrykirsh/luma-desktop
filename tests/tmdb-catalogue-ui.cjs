@@ -27,6 +27,9 @@ const lumaShows = [];
 const firstPageSize = 40;
 let failFilmSearchNextPage = true;
 let failNativeFilmNextPage = true;
+let failSeriesWeek = true;
+let resolveFilmRatings;
+let releaseFilmGrid;
 const lumaSections = { films: { firstId: 2000, type: 1 }, series: { firstId: 3000, type: 3 } };
 const sections = {
   films: { kind: 'movie', genre: [] }, series: { kind: 'tv', genre: [] },
@@ -65,9 +68,22 @@ replaceHandler('tmdb:media-search', (_e, query, filters) => {
 });
 replaceHandler('tmdb:curated', (_e, kind, feed) => {
   curatedCalls.push({ kind, feed });
+  if (kind === 'tv' && feed === 'week' && failSeriesWeek) {
+    failSeriesWeek = false;
+    return { error: 'NETWORK', items: [] };
+  }
   const fixture = lumaSections[kind === 'tv' ? 'series' : 'films'];
   const id = fixture.firstId + (feed === 'top' ? 902 : 901);
-  return { items: [lumaCard(id, fixture.type, 'Подборка Luma ' + feed)] };
+  return { items: [{ id, kind, title: 'Подборка TMDB ' + feed, origin: 'Original title', date: '2020-01-01', poster: '/fixture.jpg', rating: 7.3 }] };
+});
+replaceHandler('tmdb:curated-ratings', (_e, kind, feed) => {
+  const fixture = lumaSections[kind === 'tv' ? 'series' : 'films'];
+  const id = fixture.firstId + (feed === 'top' ? 902 : 901);
+  const ratings = [{ id, kp_rating: 8.6, imdb_rating: 7.9, quality: '4K' }];
+  if (kind === 'movie' && feed === 'week' && !resolveFilmRatings) {
+    return new Promise(resolve => { resolveFilmRatings = () => resolve(ratings); });
+  }
+  return ratings;
 });
 replaceHandler('api', (_e, route) => {
   const url = new URL(route, 'https://fixture.invalid');
@@ -84,7 +100,11 @@ replaceHandler('api', (_e, route) => {
     const base = fixture.firstId + (filters.sort === 'kp' ? 100 : filters.sort === 'imdb' ? 200 : 0) + (filters.genre ? 500 : 0);
     const ids = page === 1 ? Array.from({ length: firstPageSize }, (_, index) => base + index + 1) : page === 2 ? [base + 80] : [];
     const items = ids.map(id => lumaCard(id, fixture.type, 'Luma ' + category + ' ' + id));
-    return { items, page, totalPages: 2, total: firstPageSize + 1, totalResults: firstPageSize + 1 };
+    const result = { items, page, totalPages: 2, total: firstPageSize + 1, totalResults: firstPageSize + 1 };
+    if (category === 'films' && filters.sort === 'popular' && !filters.genre && page === 1 && !releaseFilmGrid) {
+      return new Promise(resolve => { releaseFilmGrid = () => resolve(result); });
+    }
+    return result;
   }
   if (url.pathname === '/list/categories' && category === 'tvshows') {
     const filters = Object.fromEntries(url.searchParams);
@@ -158,19 +178,37 @@ async function run() {
       await js('document.querySelector("[data-tmdb-provider]").click()');
     }
     if (native) {
+      if (key === 'films') {
+        await until(() => js('document.querySelectorAll("#sectionHighlights .card[data-id]").length'), 2, 'both TMDB shelves load before a slow native grid');
+        assert.equal(resolveFilmRatings, undefined, 'optional Luma searches yield to the initial grid request');
+        releaseFilmGrid();
+      }
       await until(cardId, String(native.firstId + 1), 'default native ' + key);
       assert.ok(lumaCatalog.some(call => call.category === key && call.sort === 'popular' && call.page === '1'));
+      if (key === 'series') {
+        await until(() => js('Boolean(document.querySelector("#sectionWeek [data-retry]"))'), true, 'only the failed shelf offers retry');
+        await until(() => js('Boolean(document.querySelector("#sectionTop [data-id]"))'), true, 'the other shelf still appears');
+        await js('document.querySelector("#sectionWeek [data-retry]").click()');
+      }
       await until(() => js('document.querySelectorAll("#sectionHighlights .card[data-id]").length'), 2, 'highlight shelves ' + key);
       assert.ok(curatedCalls.some(call => call.kind === kind && call.feed === 'week'));
       assert.ok(curatedCalls.some(call => call.kind === kind && call.feed === 'top'));
-      assert.deepEqual(await js('["#sectionWeek", "#sectionTop"].map(selector => document.querySelector(selector + " [data-id]").dataset.id)'), [901, 902].map(offset => String(native.firstId + offset)));
+      assert.deepEqual(await js('["#sectionWeek", "#sectionTop"].map(selector => document.querySelector(selector + " [data-id]").dataset.id)'), [901, 902].map(offset => prefix + (native.firstId + offset)));
       assert.equal(await js(`(() => {
         const header = [...document.querySelectorAll('#view h2')].find(heading => heading.textContent.trim() === 'Каталог');
         const nodes = [document.querySelector('#filters'), document.querySelector('#sectionHighlights'), header, document.querySelector('#tmdbCatalogGrid')];
         return nodes.every(Boolean) && nodes.slice(1).every((node, i) => Boolean(nodes[i].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
       })()`), true, 'filters, shelves, catalogue heading and grid appear in order');
-      assert.match(await js('document.querySelector("#sectionHighlights").textContent'), /Подборки TMDB.*Luma/);
-      assert.equal(await js('document.querySelector("#sectionWeek .badge.q").textContent'), '4K');
+      assert.match(await js('document.querySelector("#sectionHighlights").textContent'), /Подборки TMDB/);
+      if (key === 'films') {
+        assert.equal(await js('document.querySelector("#sectionWeek .badge.r").textContent'), '7.3', 'the TMDB score appears while Luma enrichment is pending');
+        await js('void (window.weekCard = document.querySelector("#sectionWeek .card"))');
+        await until(() => Boolean(resolveFilmRatings), true, 'Luma ratings request was deferred until the shelf rendered');
+        resolveFilmRatings();
+        await until(() => js('document.querySelector("#sectionWeek .badge.r")?.textContent'), '8.6', 'optional Luma rating enriches the existing card');
+        assert.equal(await js('window.weekCard === document.querySelector("#sectionWeek .card")'), true, 'Luma enrichment preserves the original card and route');
+      }
+      await until(() => js('document.querySelector("#sectionWeek .badge.q")?.textContent'), '4K', 'optional Luma quality remains visible');
       assert.equal(await js('document.querySelector("#tmdbCatalogGrid .badge.r").textContent'), '8.6');
       if (key === 'films') {
         const firstPage = await cardIds();

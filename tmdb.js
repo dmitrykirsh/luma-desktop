@@ -347,44 +347,55 @@ module.exports = function initTmdb({ ipcMain, safeStorage, getStore, saveStore, 
       return { items: await matchList((j.results || []).slice(0, 20), kind || 'movie') };
     } catch (e) { return errCode(e); }
   });
+  const validCurated = (kind, feed) => ['movie', 'tv'].includes(kind) && ['week', 'top'].includes(feed);
+  const curatedRatings = new Map();
+  async function curatedTitles(kind, feed) {
+    const path = feed === 'week' ? `/trending/${kind}/week` : `/${kind}/top_rated`;
+    const listing = await tmdb(path, {}, 1800000);
+    if (!Array.isArray(listing.results)) throw new Error('TMDB selection unavailable');
+    const today = catalogueDates(feed).to;
+    const excluded = MEDIA_SECTIONS[kind === 'movie' ? 'films' : 'series'].exclude;
+    return mediaFrom(listing.results, kind).filter(item => item.kind === kind && item.date && item.date <= today &&
+      (item.poster || item.backdrop) && !excluded.some(id => item.genres.includes(id))).slice(0, 20);
+  }
   ipcMain.handle('tmdb:curated', async (_e, kind, feed) => {
-    if (!['movie', 'tv'].includes(kind) || !['week', 'top'].includes(feed)) return { error: 'BAD_REQUEST', items: [] };
-    try {
-      const path = feed === 'week' ? `/trending/${kind}/week` : `/${kind}/top_rated`;
-      const listing = await tmdb(path, {}, 1800000);
-      const today = catalogueDates(feed).to;
-      const released = rows(listing.results).filter(item => {
-        const date = releaseDate(item?.release_date || item?.first_air_date);
-        return date && date <= today;
-      }).slice(0, 20);
-      const type = kind === 'movie' ? 1 : 3;
-      const matched = await pool(released, 4, async title => {
-        try {
-          const names = [title.title, title.name, title.original_title, title.original_name].map(nrm).filter(Boolean);
-          const year = Number((title.release_date || title.first_air_date).slice(0, 4));
-          if (!year || !names.length) return { item: null };
-          const distance = item => Math.abs(Number(item.year) - year);
-          const queries = new Set([title.title || title.name, title.original_title || title.original_name].filter(Boolean));
-          const found = new Map();
-          for (const query of queries) {
-            const data = await getJson(API + '/search?q=' + encodeURIComponent(query), 900000);
-            for (const item of rows(data.items)) {
-              if (Number(item.type) !== type || !Number(item.year) || distance(item) > 1) continue;
-              if ([item.name, item.origin_name].map(nrm).some(name => names.includes(name))) found.set(String(item.id), item);
-            }
-          }
-          const [best, alternative] = [...found.values()].sort((a, b) => distance(a) - distance(b));
-          if (!best || (alternative && distance(best) === distance(alternative))) return { item: null };
-          const alt = imagePath(title.poster_path);
-          return { item: alt ? { ...best, alt } : best };
-        } catch {
-          return { error: true };
-        }
-      });
-      return { items: matched.filter(result => result?.item).map(result => result.item), partial: matched.some(result => !result || result.error) };
-    } catch (error) {
-      return { ...errCode(error), items: [] };
-    }
+    if (!validCurated(kind, feed)) return { error: 'BAD_REQUEST', items: [] };
+    try { return { items: await curatedTitles(kind, feed) }; }
+    catch (error) { return { ...errCode(error), items: [] }; }
+  });
+
+  async function matchCuratedRatings(titles, kind) {
+    const deadline = Date.now() + 5000;
+    const type = kind === 'movie' ? 1 : 3;
+    const matched = await pool(titles, 4, async title => {
+      if (Date.now() >= deadline) return null;
+      const queries = [...new Set([title.title, title.origin].filter(Boolean))];
+      const names = queries.map(nrm).filter(Boolean);
+      const year = Number(title.date.slice(0, 4));
+      const distance = item => Math.abs(Number(item.year) - year);
+      const found = new Map();
+      const results = await Promise.all(queries.map(query =>
+        getJson(API + '/search?q=' + encodeURIComponent(query), 900000, deadline)));
+      for (const { items } of results) for (const item of rows(items)) {
+        if (Number(item.type) !== type || !Number(item.year) || distance(item) > 1) continue;
+        if ([item.name, item.origin_name].map(nrm).some(name => names.includes(name))) found.set(String(item.id), item);
+      }
+      const [best, alternative] = [...found.values()].sort((a, b) => distance(a) - distance(b));
+      if (!best || (alternative && distance(best) === distance(alternative))) return null;
+      const kp_rating = Number(best.kp_rating) || 0, imdb_rating = Number(best.imdb_rating) || 0;
+      const quality = typeof best.quality === 'string' ? best.quality : '';
+      return kp_rating || imdb_rating || quality ? { id: title.id, kp_rating, imdb_rating, quality } : null;
+    });
+    return matched.filter(Boolean);
+  }
+  ipcMain.handle('tmdb:curated-ratings', async (_e, kind, feed) => {
+    if (!validCurated(kind, feed)) return [];
+    const key = `${kind}:${feed}`;
+    const existing = curatedRatings.get(key);
+    if (existing && Date.now() < existing.until) return existing.request;
+    const request = curatedTitles(kind, feed).then(titles => matchCuratedRatings(titles, kind)).catch(() => []);
+    curatedRatings.set(key, { until: Date.now() + 60000, request });
+    return request;
   });
 
   // A schedule must belong to the same title, not merely a similar name.
@@ -739,11 +750,15 @@ module.exports = function initTmdb({ ipcMain, safeStorage, getStore, saveStore, 
       const firstYear = Number(String(d.first_air_date || '').slice(0, 4));
       const seasonPoster = part && Number(it.year) && firstYear && Math.abs(firstYear - Number(it.year)) > 1
         ? (d.seasons || []).find(s => s.season_number === Number(part[1]) && Math.abs(Number(String(s.air_date || '').slice(0, 4)) - Number(it.year)) <= 1)?.poster_path : '';
-      const safeOverview = !anime && Number(it.year) && Math.abs(Number(it.year)-Number(String(d.first_air_date||d.release_date||'').slice(0,4)))<=1 && [name,origin].some(n=>nrm(n)&&[d.name,d.original_name,d.title,d.original_title].some(v=>nrm(v)===nrm(n))) ? String(d.overview||'').trim() : '';
       const verified = d.id === Number(found.id);
+      const requestedYear = Number(it.year);
+      const releaseYear = Number(String(d.first_air_date || d.release_date || '').slice(0, 4));
+      const sameTitle = [name, origin].some(n => nrm(n) && [d.name, d.original_name, d.title, d.original_title].some(v => nrm(v) === nrm(n)));
+      const safeOverview = !anime && requestedYear && Math.abs(requestedYear - releaseYear) <= 1 && sameTitle ? String(d.overview || '').trim() : '';
       return {
         overview: safeOverview, tmdb: found.id, backdrop: d.backdrop_path || bds[0] || '', backdrops: bds,
-        logo, related, poster: seasonPoster || d.poster_path || '', seasonPoster: !!seasonPoster,
+        logo, related, poster: imagePath(seasonPoster || d.poster_path), seasonPoster: !!seasonPoster,
+        exactTitlePoster: verified && !anime && requestedYear > 0 && releaseYear === requestedYear && sameTitle,
         wikidataId: verified ? wikidataId(d.external_ids?.wikidata_id) : '',
         vote: d.vote_average, kind, imdb: d.external_ids?.imdb_id || d.imdb_id || '',
         nextEpisode: next?.air_date ? { date: next.air_date, season: next.season_number, episode: next.episode_number, name: next.name || '' } : null,

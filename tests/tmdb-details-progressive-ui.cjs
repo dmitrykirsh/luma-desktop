@@ -38,6 +38,7 @@ const imageResponses = new Set();
 const artwork = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16"><path d="M0 0h24v16H0z" fill="#364658"/></svg>';
 const artFiles = new Map([
   ['/fixture-street-poster.svg', poster], ['/fixture-street-backdrop.svg', poster],
+  ['/fixture-luma-studio-art.svg', null],
   ['/fixture-street-cinemeta-logo.svg', null], ['/fixture-street-still.svg', null],
   ['/fixture-retry-legacy-logo.svg', null], ['/fixture-odyssey-poster.svg', null], ['/fixture-stale-poster.svg', staleArt],
   ['/fixture-stale-backdrop.svg', staleArt], ['/fixture-stale-logo.svg', staleArt], ['/fixture-whalefall.svg', null]
@@ -70,6 +71,7 @@ const streets = {
 };
 const nativeFilm = {
   id: 81225, type: 1, name: title, origin_name: 'Street Fighter', year: 2026,
+  poster: 'tmdbimg://image/t/p/original/fixture-luma-studio-art.svg',
   quality: '4K', kp_rating: 8.1, imdb_rating: 7.8, views: 1234,
   iframe_uri: 'https://fixture.invalid/player',
   info: {
@@ -265,6 +267,7 @@ async function run() {
   assert.equal(await js("Boolean(document.querySelector('#bRutube') && document.querySelector('#bVk') && document.querySelector('#bTorr'))"), true);
   assert.equal(await js("Boolean(document.querySelector('#bWatch:not(:disabled)'))"), true, 'native Watch is ready when visible');
   assert.equal(await js("Boolean(document.querySelector('#dPoster img')?.naturalWidth && document.querySelector('.det-bg .cine-frame')?.naturalWidth && document.querySelector('.det-logo')?.naturalWidth)"), true);
+  assert.match(await js("document.querySelector('#dPoster img').src"), /\/fixture-street-poster\.svg$/, 'exact title artwork stays ahead of the playback catalogue poster');
   assert.match(await js("document.querySelector('.det-rates .rate.rt')?.textContent"), /81%/);
   await until(() => js("document.querySelector('#tabBody .desc')?.textContent.includes('Описание из каталога Luma')"), 'complete native description');
   const updated = await js("document.querySelector('.det-info').innerText");

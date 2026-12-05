@@ -366,9 +366,14 @@ function playDirectSourceCard(item) {
   if (/^rutube:[a-f\d]{32}$/i.test(id)) { playItem({...item,info:{}},[],null,null,{rutubeVideo:{id:id.slice(7),duration:item.rutubeDuration||0}}); return true; }
   return false;
 }
-function cardHTML(it, i = 0, opts = {}) {
+function cardBadges(it, opts = {}) {
   const r = opts.imdbFirst ? (Number(it.imdb_rating) || rating(it)) : rating(it);
   const q = it.quality;
+  const label = opts.ratingLabel ? ` title="${esc(opts.ratingLabel)}"` : '';
+  return `${r ? `<span class="badge r ${rateClass(r)}"${label}>${r.toFixed(1)}</span>` : ''}
+      ${q && q !== 'FHD' && q !== 'HD' ? `<span class="badge q">${esc(q)}</span>` : ''}`;
+}
+function cardHTML(it, i = 0, opts = {}) {
   const prog = opts.progress ? `<div class="bar"><i style="width:${opts.progress}%"></i></div>` : '';
   const sub = opts.sub || [it.year, TYPES[it.type]].filter(Boolean).join(' · ');
   const routeId = isAnime(it) && it.aoSlug ? `ao:${it.aoSlug}` : it.id;
@@ -380,8 +385,7 @@ function cardHTML(it, i = 0, opts = {}) {
   CARD_ACTIONS.set(String(routeId),{...it,id:routeId}); if(CARD_ACTIONS.size>3000)CARD_ACTIONS.delete(CARD_ACTIONS.keys().next().value);
   return `<div class="card${/^(?:vk|rutube):/.test(String(routeId)) ? ' video-thumb' : ''}" data-id="${esc(routeId)}" style="--i:${i}">
     <div class="poster${noArtwork ? ' nopic' : ''}">
-      ${r ? `<span class="badge r ${rateClass(r)}">${r.toFixed(1)}</span>` : ''}
-      ${q && q !== 'FHD' && q !== 'HD' ? `<span class="badge q">${esc(q)}</span>` : ''}
+      ${cardBadges(it, opts)}
       <button class="play card-play" data-card-play aria-label="${playLabel} ${esc(it.name)}" title="${playLabel}">${ico('play')}</button>
       ${opts.del ? '' : `<button class="card-fav ${isFav(routeId) ? 'on' : ''}" data-card-fav aria-label="${isFav(routeId) ? 'Убрать из избранного' : 'В избранное'}" title="Избранное">${ico('heart')}</button>`}
       <span class="poster-mark">${ico([3, 4, 5, 7].includes(Number(it.type)) ? 'tv' : 'film')}</span>
@@ -1683,11 +1687,11 @@ async function renderVkShows(view,alive){
   </div>`;
   $('#vkShowsBack').onclick=()=>go({name:'section',key:'tvshows'});mountShowSearch(view,'vk',alive);const target=$('#vkShowsContent');const data=await window.lift.vkShows().catch(()=>({groups:[]}));if(!alive())return;target.innerHTML=data.groups.length?data.groups.map((g,k)=>`<section class="show-collection"><h2>${esc(g.title)}</h2><div class="show-track">${g.items.map((x,i)=>`<button class="show-video" data-vkg="${k}" data-vki="${i}"><span>${x.image?`<img loading="lazy" src="${esc(x.image)}" alt="">`:''}</span><b>${esc(x.title)}</b><small>${esc([x.channel,x.duration?fmtTime(x.duration):''].filter(Boolean).join(' · '))}</small></button>`).join('')}</div></section>`).join(''):'<div class="empty"><h3>Шоу VK Видео временно недоступны</h3><button class="btn ghost" data-vkshows-retry>Повторить</button></div>';target.onclick=e=>{if(e.target.closest('[data-vkshows-retry]')){renderVkShows(view,alive);return;}const b=e.target.closest('[data-vkg]');if(!b)return;const x=data.groups[+b.dataset.vkg]?.items[+b.dataset.vki];if(x)playItem({id:'vk:'+x.id,name:x.title,type:4,poster:x.image,info:{}},[],null,null,{vkVideo:x});};
 }
-function mountSectionHighlights(view, key, alive) {
+function mountSectionHighlights(view, key, alive, catalogueReady) {
   const host = $('#sectionHighlights', view);
   if (!host) return;
   const kind = key === 'films' ? 'movie' : 'tv';
-  host.innerHTML = '<p class="hint section-highlight-source">Подборки TMDB · оценки Luma</p>' +
+  host.innerHTML = '<p class="hint section-highlight-source">Подборки TMDB</p>' +
     section('На этой неделе', 'sectionWeek') + section('Высокий рейтинг', 'sectionTop');
   for (const [id, feed] of [['sectionWeek', 'week'], ['sectionTop', 'top']]) {
     const node = $('#' + id, host);
@@ -1696,14 +1700,32 @@ function mountSectionHighlights(view, key, alive) {
       track.innerHTML = skelCards(8);
       const result = await window.lift.tmdbCurated(kind, feed).catch(() => ({ error: 'NETWORK' }));
       if (!alive() || !node.isConnected) return;
-      const items = (result.items || []).filter(item => item.poster || item.alt);
+      const media = result?.items || [];
+      const items = media.map(tmdbMediaCard);
       if (items.length) {
-        fillRail(id, items);
-      } else if (result.error || result.partial) {
+        fillRail(id, items, { ratingLabel: 'TMDB' });
+        await catalogueReady?.catch(() => {});
+        if (!alive() || !node.isConnected) return;
+        const ratings = await window.lift.tmdbCuratedRatings(kind, feed).catch(() => []);
+        if (!alive() || !node.isConnected || !ratings?.length) return;
+        const byId = new Map(ratings.map(item => [item.id, item]));
+        const cards = $$('.card', track);
+        for (const [index, title] of media.entries()) {
+          const match = byId.get(title.id), card = cards[index];
+          if (!match || card?.dataset.id !== items[index].id) continue;
+          const { kp_rating, imdb_rating, quality } = match;
+          const item = { ...items[index], kp_rating, imdb_rating, quality };
+          const poster = $('.poster', card);
+          $$('.badge', poster).forEach(badge => badge.remove());
+          poster.insertAdjacentHTML('afterbegin', cardBadges(item, { ratingLabel: kp_rating ? 'Кинопоиск' : imdb_rating ? 'IMDb' : 'TMDB' }));
+          CARD_ACTIONS.set(item.id, item);
+        }
+      } else if (result?.error || !result) {
         track.innerHTML = '<div class="catalog-shelf-error"><span>Не удалось загрузить подборку</span><button type="button" class="btn ghost" data-retry>Повторить</button></div>';
         $('[data-retry]', track).onclick = load;
       } else {
         node.remove();
+        if (!$('section', host)) host.replaceChildren();
       }
     };
     load();
@@ -1868,7 +1890,7 @@ async function renderMediaCatalog(view, route, alive) {
     showNext(!catalogue.items.size);
   }
   const first = restored ? null : load();
-  mountSectionHighlights(view, key, alive);
+  mountSectionHighlights(view, key, alive, first);
   await first;
 }
 
@@ -2577,14 +2599,22 @@ async function renderDetails(view, route, routeAlive) {
       if (!logoSrc) showLogo(await loadArtwork((await fallback())?.logo));
     });
     const alternatePoster = art?.poster && TMG(art.poster, 'w500');
-    const betterPoster = (art?.seasonPoster && alternatePoster) || nativeDetails?.poster || d.poster || alternatePoster;
+    const preferExactPoster = art?.exactTitlePoster || (tmdbPage && !isAnimeTitle(d));
+    const cataloguePoster = nativeDetails?.poster || d.poster;
+    const candidates = art?.seasonPoster || preferExactPoster
+      ? [alternatePoster, cataloguePoster, d.poster]
+      : [cataloguePoster, d.poster, alternatePoster];
     const posterReady = (async () => {
-      let image = await loadArtwork(betterPoster);
-      for (const src of [d.poster, alternatePoster]) {
+      let image;
+      for (const src of new Set(candidates)) {
         if (image || !current()) break;
-        if (src && src !== betterPoster) image = await loadArtwork(src);
+        if (src) image = await loadArtwork(src);
       }
       if (!current() || !image) return;
+      if (preferExactPoster && image.src === alternatePoster) {
+        d.poster = alternatePoster;
+        if (playback !== d) playback.poster = alternatePoster;
+      }
       const holder = $('#dPoster', view), poster = $('img', holder);
       if (poster?.src !== image.src) {
         if (image.isConnected) image = image.cloneNode();

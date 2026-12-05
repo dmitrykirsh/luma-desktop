@@ -218,28 +218,31 @@ const cache = new Map();
 // Поэтому запрос идёт на последний рабочий узел, а при ошибке сервера пробуем остальные.
 const API_HOSTS = ['api.liftw.ws', 'api.embandr.ws', 'api.niteface.ws', 'api.faphz.com', 'api.lateremb.ws'];
 let apiHostI = 0;
-async function apiRequest(path, init = {}) {
+async function apiRequest(path, init = {}, deadline = Infinity) {
   let last;
   for (let round = 0; round < 2; round++) {
     for (let k = 0; k < API_HOSTS.length; k++) {
       const i = (apiHostI + k) % API_HOSTS.length;
+      const timeout = Math.min(12000, deadline - Date.now());
+      if (timeout <= 0) throw last || new Error('Luma API deadline');
       try {
-        const r = await fetch('https://' + API_HOSTS[i] + path, { ...init, signal: AbortSignal.timeout(12000) });
+        const r = await fetch('https://' + API_HOSTS[i] + path, { ...init, signal: AbortSignal.timeout(timeout) });
         if (r.status >= 500 || r.status === 429) { last = new Error('HTTP ' + r.status); continue; }
         const v = await r.json();
         if (v && v.statusCode >= 500) { last = new Error('HTTP ' + v.statusCode); continue; }
         apiHostI = i; return v;
       } catch (e) { last = e; }
     }
-    await new Promise((res) => setTimeout(res, 400));
+    const delay = Math.min(400, deadline - Date.now());
+    if (delay > 0) await new Promise((res) => setTimeout(res, delay));
   }
   throw last;
 }
-async function getJson(url, ttl = 120000) {
+async function getJson(url, ttl = 120000, deadline = Infinity) {
   const hit = cache.get(url);
   if (hit && Date.now() - hit.t < ttl) return hit.v;
   const v = url.startsWith(API + '/')
-    ? await apiRequest(url.slice(API.length), { headers: { 'User-Agent': UA, Accept: 'application/json' } })
+    ? await apiRequest(url.slice(API.length), { headers: { 'User-Agent': UA, Accept: 'application/json' } }, deadline)
     : await (await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } })).json();
   cache.set(url, { t: Date.now(), v });
   return v;

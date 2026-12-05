@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('lift', {
   tmdbClear: () => ipcRenderer.invoke('tmdb:clear'),
   tmdbList: (p, q, kind) => ipcRenderer.invoke('tmdb:list', p, q, kind),
   tmdbCurated: (kind,feed) => ipcRenderer.invoke('tmdb:curated',kind,feed),
+  tmdbCuratedRatings: (kind, feed) => ipcRenderer.invoke('tmdb:curated-ratings', kind, feed),
   platformSource: (url) => ipcRenderer.invoke('platform:source', url),
   tmdbFind: (it) => ipcRenderer.invoke('tmdb:find', it),
   cinemetaArt: (it) => ipcRenderer.invoke('cinemeta:art', it),
