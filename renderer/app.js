@@ -3495,6 +3495,10 @@ window.addEventListener('message', (e) => {
     return;
   }
   if (e.source !== fr.contentWindow) return;
+  if (playing.kodikPending && m.luma === 'state' && /^https:\/\/([\w-]+\.)?kodikplayer\.com$/i.test(e.origin)) {
+    playing.kodikFrameState = m.st;
+    if (playing.kodikQualityFailed) keepKodikEmbed(playing);
+  }
   if (m.event === 'playerReady') { if (!playing.kodikPending || playing.kodikDirect) $('.pl-loader').classList.add('done'); }
   else if (m.event === 'playerError') {
     if (playing.kodikPending && !playing.kodikDirect) return;
@@ -3533,6 +3537,16 @@ function onEpisodeChanged(m) {
   renderEpsBar();
 }
 let loaderT = null;
+function keepKodikEmbed(active) {
+  // Проверка вариантов качества не должна закрывать уже играющий iframe.
+  const state = active.kodikFrameState;
+  if (!active.kodikPending || active.kodikAborted || !active.kodikManifestSeen || !state || state.wait || state.err || !(state.d > 0) || !(state.t > 0.1)) return false;
+  active.kodikPending = false;
+  clearTimeout(loaderT);
+  window.lift.playerResolverMute?.(false);
+  $('.pl-loader').classList.add('done');
+  return true;
+}
 function showAnimeonAuthGate(title) {
   document.body.classList.add('playing');
   const player = $('#player');
@@ -3692,21 +3706,37 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   if(needsKodik)window.lift.playerResolverMute?.(true);
   const hideLoader = () => { if(playing===requestPlaying && requestPlaying.kodikPending && !requestPlaying.kodikDirect)return; $('.pl-loader').classList.add('done'); };
   fr.onload = () => {if(playing===requestPlaying&&requestPlaying.kodikDirect)window.lift.playerResolverMute?.(false);setTimeout(hideLoader, 1200);};
-  clearTimeout(loaderT); loaderT = setTimeout(()=>{if(needsKodik && playing===requestPlaying && !requestPlaying.kodikDirect){requestPlaying.kodikAborted=true;fr.src='about:blank';window.lift.playerResolverMute?.(false);if(requestPlaying.lumaFallback){toast('Резервный поток недоступен — пробуем плеер Luma');playItem(d,seasons,season,episode,{...opts,_preferLuma:true});}else{$('.pl-loader').classList.add('done');toast('Не удалось загрузить резервный поток. Попробуйте ещё раз.');}}else hideLoader();}, needsKodik?20000:3500);   // на случай, если страница плеера досчитывает счётчики слишком долго
+  clearTimeout(loaderT);
+  loaderT = setTimeout(() => {
+    if (playing !== requestPlaying) return;
+    if (!needsKodik || !requestPlaying.kodikPending) { hideLoader(); return; }
+    if (keepKodikEmbed(requestPlaying)) return;
+    requestPlaying.kodikAborted = true;
+    fr.src = 'about:blank';
+    window.lift.playerResolverMute?.(false);
+    if (requestPlaying.lumaFallback) {
+      toast('Резервный поток недоступен — пробуем плеер Luma');
+      playItem(d, seasons, season, episode, { ...opts, _preferLuma: true });
+    } else {
+      $('.pl-loader').classList.add('done');
+      toast('Не удалось загрузить резервный поток. Попробуйте ещё раз.');
+    }
+  }, needsKodik ? 20000 : 3500);
   fr.src = url;
   renderEpsBar();
   PL.open(resume ? resume.t : 0);
   autoplayWatch();
 }
 window.lift.onKodikManifest?.(async ({url,frameUrl}) => {
-  if(!playing || playing.watch?.source!=='external' || playing.kodikResolving || playing.kodikDirect || playing.kodikAborted)return;
+  if(!playing?.kodikPending || playing.watch?.source!=='external' || playing.kodikResolving || playing.kodikQualityFailed || playing.kodikAborted)return;
   const active=playing, token=playRequestToken, frame=$('#plFrame');
   try{const a=new URL(frame.src),b=new URL(frameUrl);if(a.hostname!==b.hostname||a.pathname!==b.pathname)return;}catch{return;}
+  active.kodikManifestSeen=true;
   active.kodikResolving=true;
   const streams=await window.lift.kodikQualities(url).catch(()=>[]);
-  if(playing!==active||token!==playRequestToken||active.kodikAborted)return;
+  if(playing!==active||token!==playRequestToken||!active.kodikPending||active.kodikAborted)return;
   active.kodikResolving=false;
-  if(!streams.length)return;
+  if(!streams.length){active.kodikQualityFailed=true;keepKodikEmbed(active);return;}
   const current=Number(url.match(/\/(\d+)\.mp4:hls:manifest(?:-v[0-9]+-a[0-9]+)?\.m3u8/i)?.[1])||streams[0].quality;
   streams.sort((a,b)=>(a.quality===current?-1:b.quality===current?1:a.quality-b.quality));
   const time=active.reserveStartTime||0;
@@ -3725,7 +3755,7 @@ window.lift.onReserveLoadError?.((host) => {
   toast('Резерв Luma недоступен. Открываем другой резервный плеер.');
   const pending=playing;pending.kodikPending=true;$('.pl-loader').classList.remove('done');clearTimeout(loaderT);
   window.lift.playerResolverMute?.(true);
-  loaderT=setTimeout(()=>{if(playing===pending&&!pending.kodikDirect){pending.kodikAborted=true;$('#plFrame').src='about:blank';window.lift.playerResolverMute?.(false);$('.pl-loader').classList.add('done');toast('Не удалось загрузить резервный поток. Попробуйте ещё раз.');}},20000);
+  loaderT=setTimeout(()=>{if(playing===pending&&pending.kodikPending&&!keepKodikEmbed(pending)){pending.kodikAborted=true;$('#plFrame').src='about:blank';window.lift.playerResolverMute?.(false);$('.pl-loader').classList.add('done');toast('Не удалось загрузить резервный поток. Попробуйте ещё раз.');}},20000);
   $('#plFrame').src = fallback;
   renderEpsBar(); PL.open(0); autoplayWatch();
 });

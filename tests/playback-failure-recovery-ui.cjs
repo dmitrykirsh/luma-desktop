@@ -187,8 +187,35 @@ const deadline = setTimeout(() => app.exit(2), 60000);
     'Finishing the previous close must leave the new source playing');
   await js('closePlayer()');
 
+  const kodikEmbed = 'https://kodikplayer.com/seria/1/test/720p';
+  const kodikManifest = 'https://cloud2.solodcdn.com/useruploads/test/720.mp4:hls:manifest.m3u8';
+  ipcMain.removeHandler('player:kodik-qualities');
+  ipcMain.handle('player:kodik-qualities', () => []);
+  win.webContents.session.webRequest.onBeforeRequest({ urls: [kodikEmbed] }, (_request, callback) => callback({ cancel: true }));
+  win.webContents.setAudioMuted(true);
+  await js(`(() => {
+    playing = { kodikPending: true, watch: { source: 'external' } };
+    document.querySelector('.pl-loader').classList.remove('done');
+    const frame = document.querySelector('#plFrame');
+    frame.src = ${JSON.stringify(kodikEmbed)};
+    window.kodikTestState = (state, origin = 'https://kodikplayer.com') => window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow, origin, data: { luma: 'state', st: state }
+    }));
+  })()`);
+  const playable = { t: 1, d: 1424, wait: false, err: false };
+  await js(`window.kodikTestState(${JSON.stringify(playable)})`);
+  assert.equal(await js('playing.kodikPending'), true, 'An unverified embed may not expose playback');
+  await js(`window.kodikTestState(${JSON.stringify({ ...playable, wait: true })})`);
+  win.webContents.send('player:kodik-manifest', { url: kodikManifest, frameUrl: kodikEmbed });
+  assert.ok(await until(() => js('playing.kodikQualityFailed && playing.kodikPending')), 'Wait for playback if the quality probe fails while buffering');
+  await js(`window.kodikTestState(${JSON.stringify(playable)}, 'https://example.test')`);
+  assert.equal(await js('playing.kodikPending'), true, 'Ignore state on another origin');
+  await js(`window.kodikTestState(${JSON.stringify(playable)})`);
+  assert.ok(await until(async () => !win.webContents.isAudioMuted() && await js('!playing.kodikPending && document.querySelector(".pl-loader").classList.contains("done")')));
+  assert.equal(await js('document.querySelector("#plFrame").src'), kodikEmbed, 'Preserve the verified embedded video');
+
   assert.equal(win.isVisible(), false);
-  console.log('TV catalogue and source fallback, forced refresh, Rutube embed fallback and delayed player close passed');
+  console.log('TV source fallback, Rutube and Kodik embed recovery, and delayed player close passed');
   clearTimeout(deadline);
   server.close();
   app.exit(0);
