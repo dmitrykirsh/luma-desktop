@@ -5185,12 +5185,13 @@ async function submitAiSearch() {
         anime.year && Number(anime.year) === Number(it.year) && [anime.name, anime.origin_name].map(normalizeAiTitle).filter(Boolean).some(name =>
           [it.name, it.origin_name, tmdb?.origin, tmdb?.original_name, tmdb?.original_title].map(normalizeAiTitle).includes(name))));
       if (rows.length || uniqueMedia.length) { setPalAiFeedback(result.source === 'results' ? 'По результатам поиска Google' : 'По ответу Google'); paintSearchResults({titles: uniqueMedia, anime: rows, people: [], animeFirst: true, pending: 0, tmdbError: false}); }
-      else setPalAiFeedback(GOOGLE_SEARCH_ERRORS.NO_FILMS);
+      else { $('#palResults .pal-hint')?.remove(); setPalAiFeedback(GOOGLE_SEARCH_ERRORS.NO_FILMS); }
     } else {
+      $('#palResults .pal-hint')?.remove();
       setPalAiFeedback(GOOGLE_SEARCH_ERRORS[result?.error] || GOOGLE_SEARCH_ERRORS.NETWORK);
     }
   } catch {
-    if (request === palAiRequest) setPalAiFeedback(GOOGLE_SEARCH_ERRORS.NETWORK);
+    if (request === palAiRequest) { $('#palResults .pal-hint')?.remove(); setPalAiFeedback(GOOGLE_SEARCH_ERRORS.NETWORK); }
   } finally {
     if (request === palAiRequest) button.disabled = false;
   }

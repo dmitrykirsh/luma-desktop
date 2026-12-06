@@ -89,7 +89,9 @@ async function searchPublicGoogleOverview(query, hostWindow) {
       });
 
       const url = new URL('/search', GOOGLE_ORIGIN);
-      url.search = new URLSearchParams({ q: query, hl: 'ru', gl: 'ru' });
+      const plural = /(?:похож|подборк|список|посовет|порекоменду|фильмы|сериалы|аниме похож)/iu.test(query);
+      const hint = plural ? ' Названия и годы выхода списком.' : ' Название и год выхода.';
+      url.search = new URLSearchParams({ q: query.length + hint.length <= 500 ? query + hint : query, hl: 'ru', gl: 'ru' });
       page.loadURL(url.href).catch(error => {
         // Google can restart its own navigation before the first document finishes loading.
         if (error.code !== 'ERR_ABORTED' && error.errno !== -3) resolve({ error: 'NETWORK' });
