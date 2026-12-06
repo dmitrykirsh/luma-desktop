@@ -1535,3 +1535,23 @@ body.is-hidden #aurora i{animation-play-state:paused}
 .source-result,.rt-item{text-align:left}
 .source-thumb>i svg{width:var(--icon-size,18px);height:var(--icon-size,18px)}
 @media(max-width:760px){.source-choose{padding:14px}.source-hero{padding:22px 20px}.source-hero-copy{padding-right:28px}.source-result-head{padding:18px 18px 12px}.source-results{padding:0 18px 18px}.source-thumb{width:110px}.rt-search{flex-wrap:wrap}.rt-search input{flex:1 1 150px}}
+
+/* Character cards keep portraits and labels aligned across every row. */
+.character-card{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;width:100%}
+.character-art{flex:none;width:100%;aspect-ratio:2/3}
+.character-placeholder{position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center;padding:12px;background:#1a171d url("character-missing.png") center/cover no-repeat;color:#f2dce2}
+.character-placeholder small{margin:0;font:600 11px/1.2 var(--font-body);padding:5px 8px;background:#101116cc;border-radius:5px}
+.character-dialog:not(:has(.character-dialog-art img)){width:min(760px,calc(100vw - 32px));height:min(560px,calc(100vh - 32px))}
+.character-dialog-art:not(:has(img)){display:block}
+.character-dialog-art img,.character-art img{z-index:1}
+.character-dialog-copy{padding:28px 32px}
+.character-dialog-header h2{font-size:clamp(24px,2.15vw,30px)}
+.character-description{max-width:58ch;color:var(--text);font-size:15px;line-height:1.7}
+
+/* A slight crop hides borders baked into source portraits. */
+.character-art img{transform:scale(1.035);transition:transform 180ms ease-out;will-change:auto}
+@media (hover:hover) and (pointer:fine){
+  .character-card:hover .character-art img{transform:scale(1.065)}
+  .character-card:hover{background:#22232a;border-color:#ffffff2b}
+}
+@media (prefers-reduced-motion:reduce){.character-art img{transition:none}.character-card:hover .character-art img{transform:scale(1.035)}}

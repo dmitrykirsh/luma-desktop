@@ -68,8 +68,9 @@ function parseTitle(text) {
   const title = (quoted ? quoted[1] || quoted[2] || quoted[3] || quoted[4] : name).trim();
   if (!/\p{L}/u.test(title) || (!quoted && (/[«»"“”„]/u.test(title) || PROSE_PREFIX.test(title))) ||
       title.split(' ').length > 16) return null;
-  const original = String(alternate || '').trim();
-  return { title, original, year, description: tail.replace(SEPARATOR, '').trim() };
+  const season = /^(?:[1-9]\d?\s*[-–]?\s*(?:й|я|е)?\s*сезон|сезон\s*[1-9]\d?)$/iu.test(String(alternate || '').trim());
+  const original = season ? '' : String(alternate || '').trim();
+  return { title, original, year, description: tail.replace(SEPARATOR, '').trim() || (season ? String(alternate).trim() : '') };
 }
 
 function filmEntries(lines) {
@@ -112,8 +113,25 @@ export function parseOverview(overview) {
     }
   }
 
-  return {
-    answer: (structured.length ? structured : markdown).map(line => line.text).join('\n\n').slice(0, MAX_ANSWER),
-    films: [...descriptions.values()].slice(0, MAX_FILMS)
-  };
+  const answer = (structured.length ? structured : markdown).map(line => line.text).join('\n\n').slice(0, MAX_ANSWER);
+  const films = [...descriptions.values()].slice(0, MAX_FILMS);
+  // Character-identification answers often name one work in prose without a year.
+  // Treat these as search candidates, never as confirmed catalog identities.
+  const candidates = [];
+  if (!films.length) {
+    const pattern = /(?:аниме|сериал[ае]?|фильм[ае]?)\s+(?:«([^»\n]{2,100})»|"([^"\n]{2,100})"|([\p{L}\p{N}][\p{L}\p{N}\s:!'-]{1,80}?)(?=\s*\(|[,.!?]|$))/giu;
+    for (const match of answer.matchAll(pattern)) {
+      const title = (match[1] || match[2] || match[3] || '').trim();
+      if (title && !/^(?:про|в жанре|вышел|вышла|это|где|о том)(?:\s|$)/iu.test(title) && !candidates.some(item => comparableTitle(item) === comparableTitle(title))) candidates.push(title);
+      if (candidates.length >= 5) break;
+    }
+    // Overview prose may list titles in quotes without repeating “anime” or “film”.
+    // They still have to match an unambiguous catalogue entry before display.
+    for (const match of answer.matchAll(/«([^»\n]{2,100})»/gu)) {
+      const title = match[1].trim();
+      if (!candidates.some(item => comparableTitle(item) === comparableTitle(title))) candidates.push(title);
+      if (candidates.length >= 8) break;
+    }
+  }
+  return candidates.length ? { answer, films, candidates } : { answer, films };
 }

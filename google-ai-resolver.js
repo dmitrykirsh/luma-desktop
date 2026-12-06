@@ -81,7 +81,7 @@ function chooseAnimeOnExact(recommendation, candidates) {
     let sameTitle = false, samePart = false, conflictingPart = false;
     for (const { normalized, part } of names) {
       for (const alias of aliases) {
-        if (normalized === norm(alias)) sameTitle = true;
+        if (normalized === norm(alias) || (normalized.length >= 8 && norm(alias).startsWith(normalized + ' ') && String(alias).includes(':') && norm(String(alias).split(':')[0]) === normalized)) sameTitle = true;
         if (type !== 7 || !part) continue;
         const candidatePart = partTitle(alias);
         if (!candidatePart || part.series !== candidatePart.series) continue;

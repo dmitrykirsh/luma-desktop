@@ -52,6 +52,8 @@ const PL = (() => {
       <div class="lp-vol"><button class="lp-b" id="lpMute" title="Звук (M)">${IC.vol}</button><input id="lpVol" type="range" aria-label="Громкость" min="0" max="100" step="1" value="70"></div>
       <span class="lp-time"><b id="lpT">0:00</b><i>/</i><span id="lpD">0:00</span></span>
       <span id="lpEnds" class="lp-ends"></span><span class="grow"></span>
+      <button class="lp-chip hidden" id="lpUpscale" data-k="upscale" title="Апскейл">Апскейл</button>
+      <button class="lp-chip hidden" id="lpCinema" data-k="cinema" title="Динамика звука">Звук</button>
       <button class="lp-chip" id="lpSleep" data-k="sleep" title="Таймер сна">${IC.timer}</button>
       <button class="lp-chip hidden" id="lpSp" data-k="sp" title="Скорость"></button>
       <button class="lp-chip hidden" id="lpSnd" data-k="snd" title="Озвучка"></button>
@@ -93,6 +95,12 @@ const PL = (() => {
     const wasPaused = S ? S.p : true;
     if (root().classList.contains('native-controls') && S?.q && s.q && qualityHeight(S.q.v) !== qualityHeight(s.q.v) && qualityHeight(s.q.v) > 0) lsSet('pl.quality', qualityHeight(s.q.v));
     S = s;
+    $('#lpCinema').classList.toggle('hidden', !s.cinemaAudio);
+    $('#lpUpscale').classList.toggle('hidden', !s.upscaleAvailable);
+    if (s.cinemaAudio && !cache.cinemaApplied) {
+      cache.cinemaApplied = true;
+      send('cinemaAudio', { night: lsGet('pl.cinemaNight','0') === '1', boost: Number(lsGet('pl.cinemaBoost','1')) || 1 });
+    }
     // AnimeOn's own audio is selected before the stream starts. Other players
     // expose their track names later; apply one unambiguous preference once.
     if (!voiceApplied && Array.isArray(s.snd?.ls) && s.snd.ls.length > 1 && !playing?.rutube && !(playing?.ao && ['animeon2','external'].includes(playing.watch?.source))) {
@@ -259,6 +267,8 @@ const PL = (() => {
 
   /* ---------- всплывающие списки ---------- */
   const POP = {
+    upscale: { title: 'Апскейл Anime4K', key: 'upscale', label: v => v },
+    cinema: { title: 'Динамика звука', key: 'cinema', label: v => v },
     sp: { title: 'Скорость', key: 'sp', label: (v) => (v === 1 ? 'Обычная' : v + '×') },
     snd: { title: 'Озвучка', key: 'snd', label: (v) => String(v) },
     ao: { title: 'Озвучка AnimeOn', key: 'ao', label: (v) => String(v) },
@@ -268,7 +278,8 @@ const PL = (() => {
   };
   let sleepTimer=null, sleepDeadline=0;
   const sleepState=()=>({v:sleepDeadline ? Math.round((sleepDeadline-Date.now())/60000) : 0,ls:[0,15,30,45,60]});
-  const popState=k=>k==='sleep' ? sleepState() : k==='ao' ? animeonVoiceState() : S && S[POP[k].key];
+  const cinemaState=()=>({v:(lsGet('pl.cinemaNight','0')==='1'?'Выравнивание громкости':''), ls:['Выравнивание громкости','Усиление 100%','Усиление 125%','Усиление 150%','Усиление 175%','Усиление 200%']});
+  const popState=k=>k==='upscale' ? {v:S?.upscaleEnabled?(S.upscaleMode==='light'?'Лёгкий':'Детальный'):'Выключен',ls:['Выключен','Лёгкий','Детальный']} : k==='cinema' ? cinemaState() : k==='sleep' ? sleepState() : k==='ao' ? animeonVoiceState() : S && S[POP[k].key];
   const SET_KEY = { sp: 'speed', snd: 'sound', q: 'quality', cc: 'cc' };
   function animeonVoiceState() {
     const p = playing;
@@ -279,7 +290,7 @@ const PL = (() => {
   }
   function paintPop() {
     const d = POP[pop], st = popState(pop); if (!st) { closePop(); return; }
-    const html = `<h4>${d.title}</h4>` + st.ls.map((v, i) => `<button class="lp-opt ${v === st.v ? 'on' : ''}" data-i="${i}" aria-pressed="${v === st.v}"><span>${esc(d.label(v))}</span>${IC.check}</button>`).join('');
+    const html = `<h4>${d.title}</h4>` + st.ls.map((v, i) => { const selected = v === st.v || (pop === 'cinema' && v === `Усиление ${Math.round((Number(lsGet('pl.cinemaBoost','1')) || 1)*100)}%`); return `<button class="lp-opt ${selected ? 'on' : ''}" data-i="${i}" aria-pressed="${selected}"><span>${esc(d.label(v))}</span>${IC.check}</button>`; }).join('');
     const sync = pop === 'cc' && S?.subSync ? `<h4>Синхронизация</h4><div class="lp-sizes"><button class="lp-sz" data-subshift="-0.5" aria-label="Субтитры раньше">−0,5 с</button><button class="lp-sz" data-subshift="reset">${subtitleOffset > 0 ? '+' : ''}${subtitleOffset.toFixed(1)} с</button><button class="lp-sz" data-subshift="0.5" aria-label="Субтитры позже">+0,5 с</button></div>` : '';
     const extra = pop === 'cc' ? sync + `<h4>Размер</h4><div class="lp-sizes">${SUB_SIZES.map(([k, l]) => `<button class="lp-sz ${k === subSize ? 'on' : ''}" data-sz="${k}">${l}</button>`).join('')}</div><h4>Цвет</h4><div class="lp-sizes">${[['white','Белый'],['yellow','Жёлтый']].map(([k,l])=>`<button class="lp-sz" data-subcolor="${k}">${l}</button>`).join('')}</div><h4>Фон</h4><div class="lp-sizes"><button class="lp-sz" data-subbg="dark">Тёмный</button><button class="lp-sz" data-subbg="none">Без фона</button></div><h4>Расположение</h4><div class="lp-sizes"><button class="lp-sz" data-subpos="bottom">Внизу</button><button class="lp-sz" data-subpos="higher">Выше</button></div><h4>Шрифт</h4><div class="lp-sizes"><button class="lp-sz" data-subfont="default">Обычный</button><button class="lp-sz" data-subfont="serif">С засечками</button></div>` : '';
     const box = $('#lpPop'); if (cache.pop !== html + extra) { box.innerHTML = html + extra; cache.pop = html + extra; }
@@ -306,6 +317,13 @@ const PL = (() => {
     if (z) { subSize = z.dataset.sz; lsSet('pl.subsize', subSize); applySubSize(); paintPop(); return; }
     const o = e.target.closest('.lp-opt'); if (!o || !pop || !S) return;
     const d = POP[pop], st = popState(pop), v = st.ls[+o.dataset.i];
+    if(pop==='upscale') {send('upscale',{v:v!=='Выключен',mode:v==='Лёгкий'?'light':'detail'}); closePop(); return;}
+    if(pop==='cinema') {
+      if (v === 'Выравнивание громкости') lsSet('pl.cinemaNight', lsGet('pl.cinemaNight','0') === '1' ? 0 : 1);
+      else lsSet('pl.cinemaBoost', Number(v.match(/\d+/)?.[0] || 100) / 100);
+      send('cinemaAudio', {night:lsGet('pl.cinemaNight','0')==='1',boost:Number(lsGet('pl.cinemaBoost','1'))||1});
+      cache.pop=null; paintPop(); return;
+    }
     if(pop==='sleep'){clearTimeout(sleepTimer);sleepDeadline=v ? Date.now()+v*60000 : 0;if(v)sleepTimer=setTimeout(()=>{sleepDeadline=0;if(visible() && S && !S.p)send('pause');toast('Таймер сна: воспроизведение остановлено');},v*60000);$('#lpSleep').classList.toggle('on',!!v);closePop();return;}
     if (pop === 'ao') {
       const p = playing; closePop();
@@ -431,7 +449,7 @@ const PL = (() => {
     popOpen: () => !!pop,
     closePop,
     poke,
-    onMessage(e) { if (playing?.isTorr) return; const m = e.data; if (!m || !m.luma || e.source !== frame().contentWindow) return; if (m.st) onState(m.st); else if (m.sub !== undefined && S && !(S.cc && S.cc.v === 'Откл')) paintSub(m.sub); },
+    onMessage(e) { if (playing?.isTorr) return; const m = e.data; if (!m || !m.luma || e.source !== frame().contentWindow) return; if (m.st) onState(m.st); else if (m.luma === 'upscaleError') toast('Апскейл недоступен для этого видео'); else if (m.sub !== undefined && S && !(S.cc && S.cc.v === 'Откл')) paintSub(m.sub); },
     setFs(on) { const b = $('#plFs'); if (b) b.innerHTML = on ? IC.fsOff : IC.fs; }
   };
 })();

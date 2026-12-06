@@ -50,9 +50,16 @@ async function searchPublicGoogleOverview(query, hostWindow) {
 
     let sawHeading = false;
     let sawText = false;
+      let searchBlocks = [];
     return await new Promise(resolve => {
       signal.addEventListener('abort', () => resolve({ error: 'NETWORK' }), { once: true });
-      timer = setTimeout(() => resolve({ error: sawText ? 'NO_FILMS' : sawHeading ? 'GOOGLE_UNREADABLE' : 'NO_OVERVIEW' }), OVERVIEW_TIMEOUT);
+      timer = setTimeout(() => {
+        // If Google did not provide an overview, offer verified catalogue matches
+        // extracted from its ordinary result titles, labelled as search results.
+        const fallback = parseOverview({ text_blocks: searchBlocks.map(answer => ({answer})) });
+        if (!sawHeading && fallback.candidates?.length) resolve({ provider: 'Google Search', source: 'results', ...fallback });
+        else resolve({ error: sawText ? 'NO_FILMS' : sawHeading ? 'GOOGLE_UNREADABLE' : 'NO_OVERVIEW' });
+      }, OVERVIEW_TIMEOUT);
       const allowGoogleSearch = (event, navigation, _inPage, mainFrame) => {
         if ((event.isMainFrame ?? mainFrame) === false || isSearchPage(event.url || navigation)) return;
         event.preventDefault();
@@ -74,10 +81,11 @@ async function searchPublicGoogleOverview(query, hostWindow) {
           return;
         }
         sawHeading ||= snapshot?.present === true;
+        if (Array.isArray(snapshot?.search_blocks)) searchBlocks = snapshot.search_blocks.filter(x => typeof x === 'string').slice(0, 12);
         if (!snapshot?.text_blocks?.length) return;
         sawText = true;
         const overview = parseOverview(snapshot);
-        if (overview.films.length) resolve({ provider: 'Google Search', ...overview });
+        if (overview.films.length || overview.candidates?.length) resolve({ provider: 'Google Search', ...overview });
       });
 
       const url = new URL('/search', GOOGLE_ORIGIN);

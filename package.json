@@ -1,7 +1,7 @@
 {
   "name": "luma-desktop",
   "productName": "Luma",
-  "version": "2.17.7",
+  "version": "2.17.8",
   "description": "Luma — кинотеатр для Windows. Включи свою историю",
   "main": "main.js",
   "scripts": {
@@ -14,6 +14,7 @@
     "productName": "Luma",
     "files": [
       "main.js",
+      "lift-stream-guard.js",
       "animeon.js",
       "animeon-auth.js",
       "skip-times.js",

@@ -558,7 +558,13 @@ module.exports = function initTmdb({ ipcMain, safeStorage, getStore, saveStore, 
         append_to_response: `${kind === 'tv' ? 'aggregate_credits,' : ''}credits,external_ids,images,videos,recommendations,similar`,
         include_image_language: 'ru,en,null', include_video_language: 'ru,en'
       });
-      return media?.id === id && mediaSummary(media, kind).title ? mediaDetails(media, kind) : { error: 'NOT_FOUND' };
+      if (media?.id !== id || !mediaSummary(media, kind).title) return { error: 'NOT_FOUND' };
+      if (!String(media.overview || '').trim()) {
+        try { const fallback = await tmdb(`/${kind}/${id}`, { language:'en-US' });
+          if (fallback?.id === id && String(fallback.overview || '').trim()) return mediaDetails({ ...media, overview:fallback.overview }, kind);
+        } catch {}
+      }
+      return mediaDetails(media, kind);
     } catch (error) { return errCode(error); }
   };
   ipcMain.handle('tmdb:media-details', getMediaDetails);
@@ -674,27 +680,39 @@ module.exports = function initTmdb({ ipcMain, safeStorage, getStore, saveStore, 
     if (!Number.isSafeInteger(start) || start <= 0 || !Number.isInteger(year) ||
         ![new Date(start - day), new Date(start + day)].some(date => date.getUTCFullYear() === year)) return null;
 
-    // A localized arc title can have a subtitle while TMDB files its episodes under the base series.
-    const baseNames = [...new Set(names.map(name => /^([^:：]+)[:：]\s*\S/u.exec(name)?.[1].trim()).filter(Boolean))];
-    let base;
+    // AnimeOn often gives each season its own name; TMDB may group them into one series.
+    // Search both complete titles and their base, but accept only a uniquely dated episode.
+    const baseNames = [...new Set(names.flatMap(raw => {
+      const name = String(raw || '').trim();
+      if (!name) return [];
+      const prefix = name.split(/[:：]/u)[0].trim();
+      const stripNumber = value => value.replace(/\s+(?:(?:season|сезон)\s*)?(?:[2-9]\d*|[IVX]{1,5})(?:\s*(?:part|часть)\s*\d+)?\s*$/i, '').trim();
+      return [name, stripNumber(name), prefix, stripNumber(prefix)];
+    }).filter(name => name.length >= 3))];
+    let base, series, episodes, anchors;
+    const checked = new Set();
     for (const query of baseNames) {
       const result = await tmdb('/search/tv', { query });
-      base = tmdbSelectMatch(result.results, { names: [query], kind: 'tv', anime: true });
-      if (base) break;
+      const candidate = tmdbSelectMatch(result.results, { names: [query], kind: 'tv', anime: true });
+      if (!candidate || checked.has(candidate.id)) continue;
+      checked.add(candidate.id);
+      const details = await tmdb(`/tv/${candidate.id}`, { append_to_response: 'images', include_image_language: 'ru,en,ja,null' });
+      if (details?.id !== Number(candidate.id)) continue;
+      const season = rows(details.seasons).filter(item => usableId(item?.season_number) && releaseDate(item.air_date) && Date.parse(item.air_date) <= start + day)
+        .sort((a, b) => b.air_date.localeCompare(a.air_date))[0];
+      if (!season) continue;
+      const detail = await tmdb(`/tv/${candidate.id}/season/${season.season_number}`);
+      if (detail?.season_number !== season.season_number) continue;
+      const candidateEpisodes = rows(detail.episodes).filter(episode => usableId(episode?.episode_number));
+      // Providers can record a premiere a few days apart, or release two episodes together.
+      const dated = candidateEpisodes.filter(episode => releaseDate(episode.air_date) && Math.abs(Date.parse(episode.air_date) - start) <= (episode.episode_number === 1 ? 3 : 1) * day)
+        .sort((a, b) => Math.abs(Date.parse(a.air_date) - start) - Math.abs(Date.parse(b.air_date) - start) || a.episode_number - b.episode_number);
+      if (!dated.length || (dated[1] && dated[1].air_date !== dated[0].air_date &&
+          Math.abs(Date.parse(dated[1].air_date) - start) === Math.abs(Date.parse(dated[0].air_date) - start))) continue;
+      base = candidate; series = details; episodes = candidateEpisodes; anchors = dated;
+      break;
     }
     if (!base) return null;
-    const series = await tmdb(`/tv/${base.id}`, { append_to_response: 'images', include_image_language: 'ru,en,ja,null' });
-    if (series?.id !== Number(base.id)) return null;
-
-    // TMDB can keep all arcs in its first season or list each arc as a season.
-    const season = rows(series.seasons).filter(item => usableId(item?.season_number) && releaseDate(item.air_date) && Date.parse(item.air_date) <= start + day)
-      .sort((a, b) => b.air_date.localeCompare(a.air_date))[0];
-    if (!season) return null;
-    const detail = await tmdb(`/tv/${base.id}/season/${season.season_number}`);
-    if (detail?.season_number !== season.season_number) return null;
-    const episodes = rows(detail.episodes).filter(episode => usableId(episode?.episode_number));
-    const anchors = episodes.filter(episode => releaseDate(episode.air_date) && Math.abs(Date.parse(episode.air_date) - start) <= day);
-    if (anchors.length !== 1) return null;
 
     const anchor = anchors[0];
     const requestedCount = Number(it.animeEpisodeCount);
@@ -754,7 +772,12 @@ module.exports = function initTmdb({ ipcMain, safeStorage, getStore, saveStore, 
       const requestedYear = Number(it.year);
       const releaseYear = Number(String(d.first_air_date || d.release_date || '').slice(0, 4));
       const sameTitle = [name, origin].some(n => nrm(n) && [d.name, d.original_name, d.title, d.original_title].some(v => nrm(v) === nrm(n)));
-      const safeOverview = !anime && requestedYear && Math.abs(requestedYear - releaseYear) <= 1 && sameTitle ? String(d.overview || '').trim() : '';
+      let safeOverview = !anime && verified && requestedYear && Math.abs(requestedYear - releaseYear) <= 1 && sameTitle ? String(d.overview || '').trim() : '';
+      if (!safeOverview && !anime && verified && requestedYear && Math.abs(requestedYear - releaseYear) <= 1 && sameTitle) {
+        try { const fallback = await tmdb('/' + kind + '/' + found.id, { language:'en-US' }, 3600000);
+          if (fallback?.id === Number(found.id)) safeOverview = String(fallback.overview || '').trim();
+        } catch {}
+      }
       return {
         overview: safeOverview, tmdb: found.id, backdrop: d.backdrop_path || bds[0] || '', backdrops: bds,
         logo, related, poster: imagePath(seasonPoster || d.poster_path), seasonPoster: !!seasonPoster,

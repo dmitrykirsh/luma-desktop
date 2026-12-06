@@ -1640,14 +1640,14 @@ async function renderAnimeHome(view, alive) {
       <button type="button" class="anime-catalog-button" data-anime-all>Весь каталог ${ico('chev')}</button>
       <button type="button" class="pill catalog-genre-trigger" data-anime-genres aria-label="Выбрать жанры"><span class="catalog-genre-value">Все жанры</span><span class="catalog-genre-arrow" aria-hidden="true"></span></button>
     </div><div id="animeSpotlight"></div>
-    ${section('Онгоинги','aoOngoing')}${section('Недавние завершённые релизы','aoNew')}${section('Новые серии','aoRecent')}${section('Популярное на AnimeOn','aoPopular')}`;
+    ${section('Онгоинги','aoOngoing')}${section('Популярные новинки','aoNew')}${section('Новые серии','aoRecent')}${section('Популярное на AnimeOn','aoPopular')}${section('Топ-100 AnimeOn','aoTop100')}`;
   wireAnimeProviders(view);
   window.lift.aoSlider().then(slides=>{const slide=slides?.find(x=>x.slug && x.background);if(!alive()||!slide)return;const el=view.querySelector('#animeSpotlight');if(!el)return;el.innerHTML=`<button type="button" class="anime-spotlight" data-slide><img src="${esc(slide.background)}" alt=""><span class="anime-spotlight-copy"><small>Выбор AnimeOn</small><b>${esc(slide.title)}</b><span class="anime-spotlight-link">Смотреть подробнее ${ico('chev')}</span></span></button>`;el.querySelector('button').onclick=()=>go({name:'details',id:'ao:'+slide.slug,from:'anime'});}).catch(()=>{});
   view.querySelector('[data-anime-all]').onclick=()=>go({name:'section',key:'anime',source:'animeon',browse:true});
   view.querySelector('[data-anime-genres]').onclick=()=>openAnimeGenres([],genres=>go({name:'section',key:'anime',source:'animeon',browse:true,genre:genres.join(',')}));
   const rows=[
-    ['aoOngoing',{status:'ongoing',sort:'popular'}], ['aoNew',{feed:'new'}], ['aoRecent',{feed:'recent'}],
-    ['aoPopular',{sort:'popular'}]
+    ['aoOngoing',{feed:'ongoingCurrent'}], ['aoNew',{feed:'new'}], ['aoRecent',{feed:'recent'}],
+    ['aoPopular',{feed:'alltime'}], ['aoTop100',{feed:'top100',sort:'rating'}]
   ];
   await Promise.all(rows.map(async ([id,params])=>{
     const sec=view.querySelector('#'+id), link=document.createElement('button'); link.className='rail-more'; link.innerHTML=`Все ${ico('chev')}`;
@@ -1655,7 +1655,7 @@ async function renderAnimeHome(view, alive) {
     link.onclick=()=>go({name:'section',key:'anime',source:'animeon',browse:true,...params}); sec.querySelector('.rail-actions').prepend(link);
     try {
       const items=((await window.lift.aoCatalog({...params,page:1,limit:20})).items || []).map(aoListToLuma);
-      if(alive()) { if(items.length) fillRail(id,items,params.feed==='recent' ? {sub:'Недавно вышла серия'} : {}); else sec.querySelector('.rail-track').innerHTML='<p class="hint">Подборка сейчас недоступна.</p>'; }
+      if(alive()) { if(items.length) fillRail(id,items,{}); else sec.querySelector('.rail-track').innerHTML='<p class="hint">Подборка сейчас недоступна.</p>'; }
     } catch { if(alive()) sec.querySelector('.rail-track').innerHTML='<p class="hint">Не удалось загрузить подборку.</p>'; }
   }));
 }
@@ -1979,6 +1979,7 @@ async function renderLumaShows(view, route, alive) {
   sortSeg.onclick = event => {
     const button = event.target.closest('[data-s]');
     if (!button || button.dataset.s === sort) return;
+    if (route.feed) { delete route.feed; view.querySelector('header h1').textContent = 'Аниме'; }
     route.sort = sort = button.dataset.s;
     paintSort();
     load(true);
@@ -1997,7 +1998,7 @@ async function renderSection(view, route, alive) {
   if (!animeon) return renderMediaCatalog(view, route, alive);
   if (!route.browse && !route.genre && !route.sort && !route.feed && !route.status) return renderAnimeHome(view, alive);
 
-  const title = route.feed === 'recent' ? 'Новые серии' : route.feed === 'new' ? 'Недавние завершённые релизы' : route.status === 'ongoing' ? 'Онгоинги' : 'Аниме';
+  const title = route.feed === 'alltime' ? 'Популярное за всё время' : route.feed === 'top100' ? 'Топ-100 AnimeOn' : route.feed === 'ongoingCurrent' ? 'Онгоинги' : route.feed === 'recent' ? 'Новые серии' : route.feed === 'new' ? 'Популярные новинки' : route.status === 'ongoing' ? 'Онгоинги' : 'Аниме';
   let sort = ['rating', 'year'].includes(route.sort) ? route.sort : 'popular';
   let genre = route.genre || '';
   view.innerHTML = '<header class="catalog-intro catalog-intro-library"><h1>' + title + '</h1></header>' +
@@ -2051,11 +2052,13 @@ async function renderSection(view, route, alive) {
   sortSeg.onclick = event => {
     const button = event.target.closest('[data-s]');
     if (!button || button.dataset.s === sort) return;
+    if (route.feed) { delete route.feed; view.querySelector('header h1').textContent = 'Аниме'; }
     route.sort = sort = button.dataset.s;
     paintFilters();
     load(true);
   };
   genreButton.onclick = () => openAnimeGenres(genre.split(',').filter(Boolean), selected => {
+    if (route.feed) { delete route.feed; view.querySelector('header h1').textContent = 'Аниме'; }
     route.genre = genre = selected.join(',');
     paintFilters();
     load(true);
@@ -2977,13 +2980,13 @@ async function renderDetails(view, route, routeAlive) {
       if(!alive()||$('#tabs .on')?.dataset.k!=='characters')return;
       if(result.error){body.innerHTML='<div class="empty"><h3>Не удалось загрузить персонажей Shikimori</h3><p>Попробуйте открыть вкладку позже.</p></div>';return;}
       const items=result.items||[];
-      body.innerHTML=items.length?`<div class="detail-section-head"><h2>Персонажи</h2><span class="detail-section-count">${items.length} ${plural(items.length,'персонаж','персонажа','персонажей')}</span></div><div class="character-grid">${items.map((x,i)=>`<button type="button" class="character-card" data-character="${i}"><span class="character-art"><span class="poster-mark">${ico('user')}</span>${x.image?`<img loading="lazy" src="${esc(x.image)}" alt="">`:''}</span><span class="character-card-copy"><b>${esc(x.name||'Персонаж')}</b>${x.role?`<small>${esc(x.role)}</small>`:''}</span></button>`).join('')}</div>`:'<div class="empty"><h3>Персонажей пока нет</h3></div>';
+      body.innerHTML=items.length?`<div class="detail-section-head"><h2>Персонажи</h2><span class="detail-section-count">${items.length} ${plural(items.length,'персонаж','персонажа','персонажей')}</span></div><div class="character-grid">${items.map((x,i)=>`<button type="button" class="character-card" data-character="${i}"><span class="character-art"><span class="character-placeholder"><small>Нет изображения</small></span>${x.image?`<img loading="lazy" src="${esc(x.image)}" alt="">`:''}</span><span class="character-card-copy"><b>${esc(x.name||'Персонаж')}</b>${x.role?`<small>${esc(x.role)}</small>`:''}</span></button>`).join('')}</div>`:'<div class="empty"><h3>Персонажей пока нет</h3></div>';
       body.querySelectorAll('[data-character]').forEach(button=>button.onclick=async()=>{
         const item=items[Number(button.dataset.character)];if(!item)return;
         const dialog = document.createElement('dialog');
         dialog.className = 'character-dialog';
         dialog.setAttribute('aria-labelledby', 'characterDialogTitle');
-        dialog.innerHTML = `<div class="character-dialog-art"><span class="poster-mark">${ico('user')}</span>${item.image ? `<img src="${esc(item.image)}" alt="">` : ''}</div>
+        dialog.innerHTML = `<div class="character-dialog-art"><span class="character-placeholder"><small>Нет изображения</small></span>${item.image ? `<img src="${esc(item.image)}" alt="">` : ''}</div>
           <div class="character-dialog-copy">
             <header class="character-dialog-header"><span title="Shikimori">${brandIcon('shikimori')}</span><h2 id="characterDialogTitle">${esc(item.name || 'Персонаж')}</h2></header>
             <div class="character-description" tabindex="0" aria-live="polite">Загружаем описание…</div>
@@ -3138,12 +3141,12 @@ async function renderDetails(view, route, routeAlive) {
     async more() {
       if (aoNative) {
         body.innerHTML = '<div><div class="spin"></div></div>';
-        const r = await window.lift.aoCatalog({ page:1, limit:24, sort:'popular', genre:(inf.genre || [])[0] || '' }).catch(() => ({ error:'NETWORK', items:[] }));
+        const r = await window.lift.aoSimilar(d._ao?.shikimori).catch(() => ({ error:'NETWORK', items:[] }));
         if (!alive() || $('#tabs .on')?.dataset.k !== 'more') return;
-        if(r.error){body.innerHTML='<div class="empty"><h3>Не удалось загрузить похожее аниме</h3><button class="btn ghost" data-more-retry>Повторить</button></div>';body.querySelector('[data-more-retry]').onclick=()=>panels.more();return;}
-        const norm=x=>String(x||'').trim().toLocaleLowerCase('ru-RU'),genres=new Set((inf.genre||[]).map(norm)),parts=new Set([d._ao?.slug,...(d._ao?.franchise?.nodes||[]).map(x=>x.slug)].filter(Boolean));
-        const items = (r.items || []).filter(x => !parts.has(x.slug)).map((x,i)=>({x,i,overlap:(x.genres||[]).filter(g=>genres.has(norm(g))).length})).filter(x=>!genres.size||x.overlap>0).sort((a,b)=>b.overlap-a.overlap||a.i-b.i).map(({x})=>aoListToLuma(x));
-        body.innerHTML = items.length ? `<div><div class="sec-head" style="padding:0"><h2>Похожие по жанрам · AnimeOn</h2></div><p class="hint">Сначала тайтлы с большим числом общих жанров.</p><div class="grid" style="padding:14px 0">${items.map((x,i)=>cardHTML(x,i)).join('')}</div></div>` : '<div class="empty"><h3>Похожих аниме пока не найдено</h3></div>';
+        if(r.error && r.error !== 'BAD_ID'){body.innerHTML='<div class="empty"><h3>Не удалось загрузить похожее аниме</h3><button class="btn ghost" data-more-retry>Повторить</button></div>';body.querySelector('[data-more-retry]').onclick=()=>panels.more();return;}
+        const parts=new Set([d._ao?.slug,...(d._ao?.franchise?.nodes||[]).map(x=>x.slug)].filter(Boolean));
+        const items=(r.items || []).filter(x => !parts.has(x.slug)).map(aoListToLuma);
+        body.innerHTML = items.length ? `<div><div class="sec-head" style="padding:0"><h2>Похожие аниме · Shikimori</h2></div><div class="grid" style="padding:14px 0">${items.map((x,i)=>cardHTML(x,i)).join('')}</div></div>` : '<div class="empty"><h3>Похожих аниме пока не найдено</h3></div>';
         wireCards(body); return;
       }
       const similar = (T?.related || []).slice(0, 18).map(tmdbMediaCard);
@@ -4928,9 +4931,9 @@ function wireBackup() {
 
 /* ================= трейлеры ================= */
 let trailerOpenSequence = 0;
-let trailerLoadTimer;
+let trailerLoadTimer, trailerProbeTimer;
 function resetTrailerStatus() {
-  clearTimeout(trailerLoadTimer);
+  clearTimeout(trailerLoadTimer); clearTimeout(trailerProbeTimer);
   $('#tmStatus').hidden = true;
   $('#tmRetry').onclick = null;
 }
@@ -4952,7 +4955,7 @@ async function openTrailer(t) {
     const unavailable = () => {
       if (request !== trailerOpenSequence) return;
       ++trailerOpenSequence;
-      clearTimeout(trailerLoadTimer);
+      clearTimeout(trailerLoadTimer); clearTimeout(trailerProbeTimer);
       $('#tmYoutube')?.remove();
       status.hidden = false;
       message.textContent = 'Трейлер YouTube сейчас недоступен';
@@ -4962,7 +4965,7 @@ async function openTrailer(t) {
     message.textContent = 'Загружаем трейлер YouTube…';
     retry.hidden = true;
     status.hidden = false;
-    trailerLoadTimer = setTimeout(unavailable, 15000);
+    trailerLoadTimer = setTimeout(unavailable, 25000);
     try { await window.lift.youtubePrepare(); } catch { unavailable(); return; }
     if (request !== trailerOpenSequence) return;
     const guest = document.createElement('webview');
@@ -4971,7 +4974,18 @@ async function openTrailer(t) {
     guest.setAttribute('allowfullscreen', '');
     guest.src = `https://www.youtube-nocookie.com/embed/${t.id}?autoplay=1&rel=0`;
     guest.addEventListener('did-finish-load', () => {
-      if (request === trailerOpenSequence && guest.getURL().startsWith('https://www.youtube-nocookie.com/embed/')) resetTrailerStatus();
+      if (request !== trailerOpenSequence || !guest.getURL().startsWith('https://www.youtube-nocookie.com/embed/')) return;
+      status.hidden = true; // Allow the viewer to press play if autoplay is blocked.
+      const probe = async () => {
+        if (request !== trailerOpenSequence || !guest.isConnected) return;
+        try {
+          const playing = await Promise.race([guest.executeJavaScript("Array.from(document.querySelectorAll('video')).some(v => v.readyState >= 2 && v.currentTime > 0)"), new Promise(resolve => setTimeout(() => resolve(false), 1000))]);
+          if (request !== trailerOpenSequence) return;
+          if (playing) { resetTrailerStatus(); return; }
+        } catch {}
+        if (request === trailerOpenSequence) trailerProbeTimer = setTimeout(probe, 1000);
+      };
+      probe();
     });
     guest.addEventListener('did-fail-load', event => {
       if (event.isMainFrame && event.errorCode !== -3) unavailable();
@@ -4992,7 +5006,7 @@ const GOOGLE_SEARCH_ERRORS = {
   GOOGLE_UNAVAILABLE: 'Google ограничил доступ к обзору из приложения. Попробуйте позже.',
   GOOGLE_UNREADABLE: 'Google показал обзор, но Luma не смогла прочитать его содержимое.',
   NO_OVERVIEW: 'Google не показал обзор от ИИ для этого запроса. Попробуйте уточнить, что хотите посмотреть.',
-  NO_FILMS: 'В обзоре Google не удалось найти фильмы с названием, годом и описанием.',
+  NO_FILMS: 'Не удалось надёжно сопоставить ответ Google с каталогом. Попробуйте уточнить запрос.',
   NETWORK: 'Не удалось загрузить рекомендации. Попробуйте ещё раз.'
 };
 const normalizeAiTitle = name => String(name || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -5126,6 +5140,8 @@ async function submitAiSearch() {
     return;
   }
   const request = ++palAiRequest;
+  ++palRequest;
+  if (!$('#palResults .pr')) $('#palResults').innerHTML = '<div class="pal-hint">Ищем ответ…</div>';
   if (document.activeElement === button) input.focus({ preventScroll: true });
   button.disabled = true;
   setPalAiFeedback('Ждём ответ Google…', true);
@@ -5134,6 +5150,42 @@ async function submitAiSearch() {
     if (request !== palAiRequest) return;
     if (result?.films?.length) {
       await renderAiRecommendations(result.films, request);
+    } else if (result?.candidates?.length) {
+      const lists = [];
+      // Keep the shared catalogue proxies responsive for multi-title answers.
+      for (let start = 0; start < result.candidates.length; start += 2) {
+        const batch = await Promise.all(result.candidates.slice(start, start + 2).map(async title => {
+          const [anime, media] = await Promise.all([
+            Promise.race([window.lift.aoSearch(title).catch(() => []), wait(8000).then(() => [])]),
+            Promise.race([window.lift.tmdbMediaSearch(title, { section: 'all' }).catch(() => null), wait(8000).then(() => null)])
+          ]);
+          return { anime, media: media?.items || [] };
+        }));
+        lists.push(...batch);
+        if (request !== palAiRequest) return;
+      }
+      if (request !== palAiRequest) return;
+      const rows = [], mediaRows = [];
+      for (let i = 0; i < lists.length; i++) {
+        const wanted = normalizeAiTitle(result.candidates[i]);
+        const exact = lists[i].anime.filter(item => item.slug && [item.title, item.titleOrig].some(name => normalizeAiTitle(name) === wanted));
+        if (exact.length === 1) rows.push({ kind: 'animeon', it: aoListToLuma(exact[0]) });
+        else if (!exact.length) {
+          const typeHint = /сериал/iu.test(query) ? 'tv' : /фильм/iu.test(query) ? 'movie' : '';
+          const matches = lists[i].media.filter(item => (!typeHint || item.kind === typeHint) && [item.title, item.name, item.origin, item.original_title, item.original_name].some(name => normalizeAiTitle(name) === wanted));
+          if (matches.length === 1) mediaRows.push({kind: 'tmdb', it: tmdbMediaCard(matches[0]), tmdb: matches[0]});
+        }
+      }
+      const animeIdentities = mediaRows.length ? await Promise.all(rows.map(({ it: anime }) => Promise.race([
+        window.lift.tmdbGoogleAiMatch({title: anime.name, original: anime.origin_name, year: Number(anime.year), kind: anime.type === 7 ? 'tv' : 'movie'}).catch(() => null),
+        wait(6000).then(() => null)
+      ]))) : [];
+      if (request !== palAiRequest) return;
+      const uniqueMedia = mediaRows.filter(({ it, tmdb }) => !animeIdentities.some(item => item && item.id === tmdb?.id && item.kind === tmdb?.kind) && !rows.some(({ it: anime }) =>
+        anime.year && Number(anime.year) === Number(it.year) && [anime.name, anime.origin_name].map(normalizeAiTitle).filter(Boolean).some(name =>
+          [it.name, it.origin_name, tmdb?.origin, tmdb?.original_name, tmdb?.original_title].map(normalizeAiTitle).includes(name))));
+      if (rows.length || uniqueMedia.length) { setPalAiFeedback(result.source === 'results' ? 'По результатам поиска Google' : 'По ответу Google'); paintSearchResults({titles: uniqueMedia, anime: rows, people: [], animeFirst: true, pending: 0, tmdbError: false}); }
+      else setPalAiFeedback(GOOGLE_SEARCH_ERRORS.NO_FILMS);
     } else {
       setPalAiFeedback(GOOGLE_SEARCH_ERRORS[result?.error] || GOOGLE_SEARCH_ERRORS.NETWORK);
     }
@@ -5202,7 +5254,12 @@ const doSearch = debounce(async (q, request) => {
     if (!active()) return;
     const exactMovie = titles.some(({ it, tmdb }) => !isTmdbAnime(tmdb)
       && [it.name, it.origin_name].some(name => normalizeAiTitle(name) === query));
-    paintSearchResults({ titles, anime, people, pending, tmdbError, animeFirst: animeRank === 3 || (animeRank === 2 && !exactMovie) });
+    const uniqueTitles = titles.filter(({ it, tmdb }) => !isTmdbAnime(tmdb) || !anime.some(({ it: candidate }) =>
+      it.year && Number(it.year) === Number(candidate.year) && it.type === candidate.type &&
+      [it.name, it.origin_name].map(normalizeAiTitle).filter(Boolean).some(name =>
+        [candidate.name, candidate.origin_name].map(normalizeAiTitle).filter(Boolean).includes(name))
+    ));
+    paintSearchResults({ titles: uniqueTitles, anime, people, pending, tmdbError, animeFirst: animeRank === 3 || (animeRank === 2 && !exactMovie) });
   };
   const animeRequest = window.lift.aoSearch(q).catch(() => []).then(results => {
     const ranked = (results || []).flatMap(entry => {

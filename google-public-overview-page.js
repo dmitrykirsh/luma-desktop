@@ -13,7 +13,11 @@ function readOverviewPage() {
     visible(element) && /^(?:Обзор от ИИ|AI Overview)$/iu.test(plain(element.innerText)) &&
     element.closest('.CKgc1d'));
   const overviewBody = overviewHeading?.closest('.CKgc1d');
-  if (!overviewBody) return null;
+  if (!overviewBody) {
+    const search_blocks = [...document.querySelectorAll('h3')].filter(visible).slice(0, 12)
+      .map(element => plain(element.innerText)).filter(Boolean);
+    return search_blocks.length ? { present: false, text_blocks: [], search_blocks } : null;
+  }
 
   const answerArea = overviewBody.querySelector('.pWvJNd') || overviewBody;
   const content = [...answerArea.querySelectorAll('.mZJni')].find(visible) || answerArea;

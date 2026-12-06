@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('lift', {
   aoRandom: () => ipcRenderer.invoke('animeon:random'),
   aoSlider: () => ipcRenderer.invoke('animeon:slider'),
   aoCatalog: (q) => ipcRenderer.invoke('animeon:catalog', q),
+  aoSimilar: id => ipcRenderer.invoke('animeon:similar', id),
   aoGenres: () => ipcRenderer.invoke('animeon:genres'),
   aoCollections: (q) => ipcRenderer.invoke('animeon:collections', q),
   aoCollectionTags: () => ipcRenderer.invoke('animeon:collection-tags'),

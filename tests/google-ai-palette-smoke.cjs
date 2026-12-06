@@ -455,7 +455,7 @@ async function run() {
   await enterQuery(answerOnlyQuery);
   await until(getRegularCard, 'catalog result before overview without films');
   await clickAi();
-  await until(() => render(() => /не удалось найти фильмы/i.test(document.querySelector('#palAiFeedback').textContent)),
+  await until(() => render(() => /не удалось надёжно сопоставить/i.test(document.querySelector('#palAiFeedback').textContent)),
     'overview without film rows is reported');
   assert.equal(await getRegularCard(), true, 'an overview without films must preserve ordinary search results');
   assert.ok(!await render(value => document.querySelector('#palResults').textContent.includes(value), answerOnly));

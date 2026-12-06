@@ -10,8 +10,8 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
     if(!response.ok)throw Error('Shikimori HTTP '+response.status);
     const value=await response.json();shikiCache.set(path,{value,time:Date.now()});return value;
   }
-  ipcMain.handle('shikimori:characters',async (_e,id)=>{try{if(!/^\d{1,9}$/.test(String(id)))return {error:'BAD_ID'};const roles=await shikiGet('animes/'+id+'/roles');if(!Array.isArray(roles))throw Error('invalid');return {items:roles.filter(x=>x.character?.id).map(x=>({id:x.character.id,name:x.character.russian||x.character.name,original:x.character.name,image:x.character.image?.preview?'https://shikimori.io'+x.character.image.preview:'',role:(x.roles||[]).includes('Main')?'Главный персонаж':'Персонаж'}))};}catch{return {error:'NETWORK'};}});
-  ipcMain.handle('shikimori:character',async (_e,id)=>{try{if(!/^\d{1,9}$/.test(String(id)))return {error:'BAD_ID'};const x=await shikiGet('characters/'+id);return {id:x.id,name:x.russian||x.name,original:x.name,description:String(x.description_html||x.description||'').slice(0,30000),image:x.image?.original?'https://shikimori.io'+x.image.original:''};}catch{return {error:'NETWORK'};}});
+  ipcMain.handle('shikimori:characters',async (_e,id)=>{try{if(!/^\d{1,9}$/.test(String(id)))return {error:'BAD_ID'};const roles=await shikiGet('animes/'+id+'/roles');if(!Array.isArray(roles))throw Error('invalid');return {items:roles.filter(x=>x.character?.id).map(x=>({id:x.character.id,name:x.character.russian||x.character.name,original:x.character.name,image:x.character.image?.preview && !/\/assets\/globals\/missing_/i.test(x.character.image.preview)?'https://shikimori.io'+x.character.image.preview:'',role:(x.roles||[]).includes('Main')?'Главный персонаж':'Персонаж'}))};}catch{return {error:'NETWORK'};}});
+  ipcMain.handle('shikimori:character',async (_e,id)=>{try{if(!/^\d{1,9}$/.test(String(id)))return {error:'BAD_ID'};const x=await shikiGet('characters/'+id);return {id:x.id,name:x.russian||x.name,original:x.name,description:String(x.description_html||x.description||'').slice(0,30000),image:x.image?.original && !/\/assets\/globals\/missing_/i.test(x.image.original)?'https://shikimori.io'+x.image.original:''};}catch{return {error:'NETWORK'};}});
   const HOSTS = ['https://api.animeon.cloud', 'https://api.animeon.co'];
   const SCREENSHOT_CDN = 'https://ab18cf62-4b99-4613-a8c1-c801eda74545.selcdn.net';
   const cache = new Map();   // url -> { t, v }
@@ -262,6 +262,28 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
       return ((r && r.results) || []).slice().sort((a, b) => searchRank(b, query) - searchRank(a, query)).slice(0, 8).map(compact).filter((x) => x.slug);
     } catch { return []; }
   });
+  ipcMain.handle('animeon:similar', async (_e, id) => {
+    if (!/^\d{1,9}$/.test(String(id || ''))) return { items:[], error:'BAD_ID' };
+    try {
+      const related = await shikiGet('animes/' + id + '/similar');
+      if (!Array.isArray(related)) throw Error('invalid similar response');
+      const candidates = related.filter(x => /^\d{1,9}$/.test(String(x.id)) && ['released','ongoing'].includes(x.status)).slice(0, 24);
+      const results = new Array(candidates.length); let next = 0;
+      await Promise.all(Array.from({length:Math.min(4,candidates.length)}, async () => {
+        while (next < candidates.length) {
+          const i=next++, item=candidates[i];
+          for (const query of [...new Set([item.russian,item.name].filter(Boolean))]) {
+            try {
+              const data=await aget('/api/search?q='+encodeURIComponent(query),60000);
+              const exact=(data.results || []).filter(x=>!x.disabled && String(x.shikimori_id)===String(item.id));
+              if (exact.length===1) { results[i]=compact(exact[0]); break; }
+            } catch {}
+          }
+        }
+      }));
+      return {items:results.filter(x=>x?.slug).slice(0,16)};
+    } catch { return {items:[],error:'NETWORK'}; }
+  });
   ipcMain.handle('animeon:random', async () => {
     try { const result=await aget('/api/anime/random', 0); return result?.anime_url && !result.disabled ? compact(result) : null; }
     catch { return null; }
@@ -309,20 +331,32 @@ module.exports = function initAnimeon({ ipcMain, getStore, saveStore }) {
   ipcMain.handle('animeon:catalog', async (_e, q) => {
     try {
       const page = Math.max(1, Number(q?.page) || 1), limit = Math.min(48, Math.max(8, Number(q?.limit) || 24));
-      if (q?.feed === 'new') {
-        // Недавние завершённые релизы по популярности; текущие онгоинги остаются в отдельной ленте.
-        const chunks = await Promise.all([1,2,3,4].map(n => aget(`/api/anime?page=${n}&limit=48&sort=popular&status=released`, 120000)));
-        const year = new Date().getFullYear();
-        const items = chunks.flatMap(x => x?.items || []).map(compact).filter(x => x.slug && x.status === 'released' && x.year >= year-1 && x.year <= year);
-        return {items:items.slice((page-1)*limit,page*limit), page, total:items.length};
+      if (q?.feed === 'top100') {
+        const remaining = Math.max(0, 100 - (page - 1) * limit);
+        if (!remaining) return { items: [], page, total: 100 };
+        const params = new URLSearchParams({ page:String(page), limit:String(limit), sort:'rating', order:'desc' });
+        const result = await aget('/api/anime?' + params, 120000);
+        return { items:(result.items || []).slice(0, remaining).map(compact).filter(x=>x.slug), page, total:Math.min(100, Number(result.total_count) || 100) };
+      }
+      if (q?.feed === 'new' || q?.feed === 'ongoingCurrent') {
+        const year = String(new Date().getFullYear());
+        const params = new URLSearchParams({page:String(page),limit:String(limit),sort:'votes',year_from:year,year_to:year});
+        if (q.feed === 'ongoingCurrent') params.set('status','ongoing');
+        const result=await aget('/api/anime?' + params,120000);
+        return {items:(result.items||[]).map(compact).filter(x=>x.slug),page,total:Number(result.total_count)||0};
       }
       if (q?.feed === 'recent') {
-        const result = await aget('/api/anime/schedule/recent', 120000);
-        const unique = [...new Map((Array.isArray(result) ? result : []).filter(x => x.anime_url).map(x => [x.anime_url, x])).values()];
-        const items = unique.slice((page-1)*limit, page*limit).map(x => ({...compact({...x, poster:x.poster_url}), episode:x.episode, releasedAt:x.released_at}));
-        return {items, page, total:unique.length};
+        // AnimeOn's home shelf uses ongoing titles ordered by audience votes.
+        const params = new URLSearchParams({page:String(page),limit:String(limit),sort:'votes',status:'ongoing'});
+        const result = await aget('/api/anime?' + params, 120000);
+        return {items:(result.items || []).map(compact).filter(x=>x.slug),page,total:Number(result.total_count)||0};
       }
-      const sort = ['popular', 'rating', 'year'].includes(q?.sort) ? q.sort : 'popular';
+      if (q?.feed === 'alltime') {
+        const params = new URLSearchParams({page:String(page),limit:String(limit),sort:'votes'});
+        const result = await aget('/api/anime?' + params, 120000);
+        return {items:(result.items || []).map(compact).filter(x=>x.slug),page,total:Number(result.total_count)||0};
+      }
+      const sort = ['popular', 'rating', 'year', 'votes'].includes(q?.sort) ? q.sort : 'popular';
       const p = new URLSearchParams({ page: String(page), limit: String(limit), sort });
       if (sort === 'rating') p.set('order', 'desc');
       if (q?.genre) p.set('genre', String(q.genre));

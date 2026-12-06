@@ -14,12 +14,24 @@ if (!window.__lumaTheme) {
   const audio = () => {
     const v = video(); if (!v) return null;
     if (aud && aud.v === v) return aud.gain ? aud : null;
+    if (!/^blob:/.test(v.currentSrc || '')) { aud = null; return null; }
     aud = { v, vol: 1, muted: false };
-    if (!/^blob:/.test(v.currentSrc || '')) return null;
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const gain = ctx.createGain(); ctx.createMediaElementSource(v).connect(gain); gain.connect(ctx.destination);
-      aud.ctx = ctx; aud.gain = gain;
+      const gain = ctx.createGain(), analyser = ctx.createAnalyser(), compressor = ctx.createDynamicsCompressor(), auto = ctx.createGain(), boost = ctx.createGain(), limiter = ctx.createDynamicsCompressor();
+      analyser.fftSize = 2048;
+      compressor.threshold.value = -22; compressor.knee.value = 10; compressor.ratio.value = 1; compressor.attack.value = .006; compressor.release.value = .35;
+      limiter.threshold.value = -1; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = .003; limiter.release.value = .1;
+      ctx.createMediaElementSource(v).connect(analyser); analyser.connect(compressor); compressor.connect(auto); auto.connect(boost); boost.connect(gain); gain.connect(limiter); limiter.connect(ctx.destination);
+      aud.ctx = ctx; aud.gain = gain; aud.compressor = compressor; aud.boost = boost; aud.auto = auto; aud.level = false;
+      const current = aud, samples = new Float32Array(analyser.fftSize);
+      setInterval(() => {
+        if (aud !== current || !current.level || ctx.state !== 'running') return;
+        analyser.getFloatTimeDomainData(samples); let sum=0; for (const sample of samples) sum+=sample*sample;
+        const rms = Math.sqrt(sum/samples.length); if (rms < .008) return;
+        const target = Math.max(.5,Math.min(2,.12/rms));
+        auto.gain.setTargetAtTime(target,ctx.currentTime,target < auto.gain.value ? .35 : 5);
+      },250);
     } catch { aud.gain = null; }
     return aud.gain ? aud : null;
   };
@@ -71,7 +83,7 @@ if (!window.__lumaTheme) {
     const c = ctrl();
     return {
       t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, p: v.paused, e: v.ended, vol: aud && aud.gain ? aud.vol : v.volume, m: aud && aud.gain ? aud.muted : v.muted, buf,
-      wait: !v.paused && v.readyState < 3, w: v.videoWidth, h: v.videoHeight,
+      cinemaAudio: /^blob:/.test(v.currentSrc || ''), wait: !v.paused && v.readyState < 3, w: v.videoWidth, h: v.videoHeight,
       q: setting(c, 'quality'), snd: setting(c, 'sound'), cc: setting(c, 'cc'), sp: setting(c, 'speed'), fit: setting(c, 'fit'),
       nx: nextInfo(), err: errShown(), th: thumbInfo(), subSync: true, sub: subText()
     };
@@ -84,6 +96,7 @@ if (!window.__lumaTheme) {
     const v = video(), a = window.app;
     try {
       switch (m.c) {
+        case 'cinemaAudio': { if ((!aud || !aud.gain) && !m.night && (Number(m.boost) || 1) === 1) break; const au = audio(); if (au) { au.level = !!m.night; au.compressor.ratio.value = m.night ? 3 : 1; if (!m.night) au.auto.gain.setTargetAtTime(1, au.ctx.currentTime, .03); au.boost.gain.value = Math.max(1,Math.min(2,Number(m.boost)||1)) * (m.night ? 1.3 : 1); applyAudio(); } break; }
         case 'subOffset': subOffset=Math.max(-30,Math.min(30,Number(m.v)||0));post({sub:subText()});break;
         case 'native': document.documentElement.toggleAttribute('data-luma-native', !!m.v); break;
         case 'toggle': if (v) { if (v.paused) { a ? a.play() : v.play(); } else { a ? a.pause() : v.pause(); } } break;

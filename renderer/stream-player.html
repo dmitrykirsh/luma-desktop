@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><style>html,body,video{width:100%;height:100%;margin:0;background:#05060a}html,body{overflow:hidden}video{display:block;object-fit:contain}video[data-luma-sub-render]::cue{color:transparent;background:transparent;text-shadow:none}</style><script src="vendor/hls.min.js"></script></head><body><video id="v" playsinline></video><script>
+<!doctype html><html><head><meta charset="utf-8"><style>html,body,video{width:100%;height:100%;margin:0;background:#05060a}html,body{overflow:hidden}video{display:block;object-fit:contain}video[data-luma-sub-render]::cue{color:transparent;background:transparent;text-shadow:none}</style><script src="vendor/hls.min.js"></script><script src="vendor/anime4k-webgpu.js"></script></head><body><video id="v" playsinline></video><script>
   (() => {
     const v = document.querySelector('#v');
     const params = new URLSearchParams(location.hash.slice(1));
@@ -10,6 +10,104 @@
     const initialAudio = Math.max(0, Number.parseInt(params.get('audio'), 10) || 0);
     const initialVoice = params.get('voice') || '';
     const post = (m) => parent.postMessage(m, '*');
+    // MSE/blob media has a same-origin audio path. Avoid attaching Web Audio to
+    // unverified cross-origin media: Chromium would silently mute it.
+    let cinema = null, cinemaNight = false, cinemaBoost = 1;
+    const canCinema = () => /^blob:/.test(v.currentSrc || v.src || '');
+    function setCinema(night, boost) {
+      cinemaNight = !!night; cinemaBoost = Math.max(1, Math.min(2, Number(boost) || 1));
+      if (!canCinema()) return false;
+      if (!cinema && !cinemaNight && cinemaBoost === 1) return true;
+      try {
+        if (!cinema) {
+          const ctx = new AudioContext(), source = ctx.createMediaElementSource(v);
+          const analyser = ctx.createAnalyser(), compressor = ctx.createDynamicsCompressor(), auto = ctx.createGain(), output = ctx.createGain(), limiter = ctx.createDynamicsCompressor();
+          analyser.fftSize = 2048;
+          compressor.threshold.value = -22; compressor.knee.value = 10;
+          compressor.ratio.value = 3; compressor.attack.value = 0.006; compressor.release.value = 0.35;
+          limiter.threshold.value = -1; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.003; limiter.release.value = 0.1;
+          source.connect(analyser); analyser.connect(compressor); compressor.connect(auto); auto.connect(output); output.connect(limiter); limiter.connect(ctx.destination);
+          cinema = {ctx, analyser, compressor, auto, output};
+          const samples = new Float32Array(analyser.fftSize);
+          setInterval(() => {
+            if (!cinemaNight || ctx.state !== 'running') return;
+            analyser.getFloatTimeDomainData(samples);
+            let sum = 0; for (const sample of samples) sum += sample * sample;
+            const rms = Math.sqrt(sum / samples.length);
+            if (rms < .008) return;
+            const target = Math.max(.5, Math.min(2, .12 / rms));
+            auto.gain.setTargetAtTime(target, ctx.currentTime, target < auto.gain.value ? .35 : 5);
+          }, 250);
+        }
+        cinema.compressor.ratio.value = cinemaNight ? 3 : 1;
+        if (!cinemaNight) cinema.auto.gain.setTargetAtTime(1, cinema.ctx.currentTime, .03);
+        cinema.output.gain.value = cinemaBoost * (cinemaNight ? 1.3 : 1);
+        if (cinema.ctx.state === 'suspended') cinema.ctx.resume().catch(() => {});
+        return true;
+      } catch (e) { console.warn('Cinema audio unavailable', e); return false; }
+    }
+    let upscaleCanvas = null, upscalePending = false, upscaleRestoreCallback = null, upscaleRestart = false, upscaleTimer = null, upscaleRenderer = null, upscaleMode = 'detail';
+    async function setUpscale(enabled, mode) {
+      if (!enabled) { clearTimeout(upscaleTimer); upscaleTimer = null; upscaleRestart = false; if (upscaleCanvas) upscaleCanvas.remove(); upscaleCanvas = null; if (upscaleRestoreCallback) v.requestVideoFrameCallback = upscaleRestoreCallback; upscaleRestoreCallback = null; upscaleRenderer?.destroy(); upscaleRenderer = null; v.style.opacity = ''; return; }
+      if (mode && mode !== upscaleMode) { setUpscale(false); upscaleMode = mode; if (upscalePending) { upscaleRestart = true; return; } }
+      if (upscaleCanvas || upscalePending || !canCinema() || !navigator.gpu || !v.videoWidth || !v.videoHeight || v.videoWidth > 1920 || v.videoHeight > 1080 || v.readyState < 3) return;
+      upscalePending = true;
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(2, 3840 / v.videoWidth, 2160 / v.videoHeight);
+      canvas.width = Math.round(v.videoWidth * scale); canvas.height = Math.round(v.videoHeight * scale);
+      Object.assign(canvas.style, {position:'absolute',inset:'0',width:'100%',height:'100%',objectFit:'contain',pointerEvents:'none'});
+      document.body.appendChild(canvas); upscaleCanvas = canvas;
+      const originalMethod = v.requestVideoFrameCallback;
+      upscaleRestoreCallback = originalMethod;
+      const originalCallback = originalMethod.bind(v);
+      let pausedFrameDrawn = false;
+      v.requestVideoFrameCallback = callback => {
+        const render = (now, metadata) => { if (!canvas.isConnected) return; try { callback(now, metadata); if (upscaleCanvas === canvas) v.style.opacity = '0'; } catch (error) { console.warn('Upscale frame failed', error); setUpscale(false); post({luma:'upscaleError'}); } };
+        // Chromium does not deliver a new video-frame callback while paused.
+        // Draw the current frame once so enabling upscale on pause is visible.
+        if (v.paused && !pausedFrameDrawn) { pausedFrameDrawn = true; return requestAnimationFrame(now => render(now, {})); }
+        return originalCallback(render);
+      };
+      try {
+        const lib = window['anime4k-webgpu'];
+        const renderer = await lib.render({video:v, canvas, pipelineBuilder:(device,inputTexture)=>{
+          if (upscaleMode === 'light') return [new lib.CNNx2UL({device,inputTexture})];
+          const restored = new lib.ModeA({device, inputTexture,
+            nativeDimensions: {width: v.videoWidth, height: v.videoHeight},
+            targetDimensions: {width: canvas.width, height: canvas.height}});
+          // A bounded, mild edge and colour finish after restoration. Keeping
+          // the result near its neighbours avoids bright halos on line art.
+          const finish = new lib.Overlay({device, inputTextures:[restored.getOutputTexture()],
+            outputTextureSize:[canvas.width, canvas.height], fragmentWGSL:`
+              @group(0) @binding(0) var smp: sampler;
+              @group(0) @binding(1) var tex: texture_2d<f32>;
+              @fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f {
+                let px = 1.0 / vec2f(textureDimensions(tex));
+                let c = textureSampleLevel(tex, smp, uv, 0.0);
+                let n = textureSampleLevel(tex, smp, uv + vec2f(0.0, -px.y), 0.0).rgb;
+                let s = textureSampleLevel(tex, smp, uv + vec2f(0.0, px.y), 0.0).rgb;
+                let w = textureSampleLevel(tex, smp, uv + vec2f(-px.x, 0.0), 0.0).rgb;
+                let e = textureSampleLevel(tex, smp, uv + vec2f(px.x, 0.0), 0.0).rgb;
+                let lo = min(c.rgb, min(min(n, s), min(w, e)));
+                let hi = max(c.rgb, max(max(n, s), max(w, e)));
+                let edge = clamp(c.rgb + (c.rgb - (n+s+w+e)*0.25)*0.3, lo-vec3f(0.015), hi+vec3f(0.015));
+                let lum = dot(edge, vec3f(0.2126, 0.7152, 0.0722));
+                let saturation = 1.0 + 0.08 * (1.0 - clamp(max(edge.r, max(edge.g, edge.b)) - min(edge.r, min(edge.g, edge.b)), 0.0, 1.0));
+                return vec4f(clamp(vec3f(lum) + (edge-vec3f(lum))*saturation, vec3f(0.0), vec3f(1.0)), c.a);
+              }`});
+          return [restored, finish];
+        }});
+        if (upscaleCanvas === canvas && canvas.isConnected) upscaleRenderer = renderer;
+        else renderer?.destroy();
+      } catch (e) { console.warn('Upscaling unavailable', e); if (upscaleCanvas === canvas) {canvas.remove();upscaleCanvas=null;v.requestVideoFrameCallback=originalMethod;upscaleRestoreCallback=null;v.style.opacity='';} post({luma:'upscaleError'}); }
+      finally { upscalePending = false; if (upscaleRestart) { upscaleRestart = false; upscaleTimer = setTimeout(() => setUpscale(true), 150); } }
+    }
+    v.addEventListener('resize', () => {
+      if (!upscaleCanvas) return;
+      setUpscale(false);
+      if (upscalePending) upscaleRestart = true;
+      else upscaleTimer = setTimeout(() => setUpscale(true), 150);
+    });
     let failed = false;
     const reportFailure = () => {
       if (failed) return;
@@ -46,7 +144,7 @@
       const current = h?.levels[h.currentLevel >= 0 ? h.currentLevel : h.autoLevel]?.height || levels[levels.length - 1];
       const audio = h?.audioTracks || [], subs = h?.subtitleTracks || [], subTrack=activeSubtitleTrack();
       return { t: v.currentTime || 0, d: Number.isFinite(v.duration) ? v.duration : 0, p: v.paused, vol: v.volume, m: v.muted, buf: v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0, wait: !failed && v.readyState < 3, err: failed || !!v.error,
-        sp: { v: v.playbackRate, ls: [0.5, 0.75, 1, 1.25, 1.5, 2] }, subSync: !!subTrack, sub: subtitleText(subTrack),
+        cinemaAudio: canCinema(), upscaleAvailable: canCinema() && !!navigator.gpu && v.readyState >= 3 && v.videoWidth > 0 && v.videoWidth <= 1920 && v.videoHeight > 0 && v.videoHeight <= 1080, upscaleEnabled: !!upscaleCanvas && v.style.opacity === '0', upscaleMode, sp: { v: v.playbackRate, ls: [0.5, 0.75, 1, 1.25, 1.5, 2] }, subSync: !!subTrack, sub: subtitleText(subTrack),
         ...(levels.length > 1 ? { q: { v: current, ls: levels } } : {}),
         ...(audio.length > 1 ? { snd: { v: audio[h.audioTrack]?.name || audio[h.audioTrack]?.lang || 'Дорожка 1', ls: audio.map((x, i) => x.name || x.lang || `Дорожка ${i + 1}`) } } : {}),
         ...(subs.length ? { cc: { v: h.subtitleTrack >= 0 ? (subs[h.subtitleTrack]?.name || subs[h.subtitleTrack]?.lang || 'Субтитры') : 'Откл', ls: ['Откл', ...subs.map((x, i) => x.name || x.lang || `Субтитры ${i + 1}`)] } } : {}) };
@@ -56,7 +154,9 @@
     v.addEventListener('ended', () => post({ event: 'ended', duration: v.duration }));
     addEventListener('message', (e) => { const m = e.data || {}; try {
       if (m.luma !== 'cmd') return;
-      if (m.c === 'subOffset') {subOffset=Math.max(-30,Math.min(30,Number(m.v)||0));post({luma:'state',st:state()});}
+      if (m.c === 'upscale') setUpscale(!!m.v, m.mode);
+      else if (m.c === 'cinemaAudio') setCinema(m.night, m.boost);
+      else if (m.c === 'subOffset') {subOffset=Math.max(-30,Math.min(30,Number(m.v)||0));post({luma:'state',st:state()});}
       else if (m.c === 'toggle') v.paused ? v.play() : v.pause(); else if (m.c === 'play') v.play(); else if (m.c === 'pause') v.pause();
       else if (m.c === 'seek') v.currentTime = Math.max(0, Math.min(v.duration || 0, +m.t || 0));
       else if (m.c === 'vol') { v.volume = Math.max(0, Math.min(1, +m.v || 0)); v.muted = false; }

@@ -47,6 +47,20 @@ test('a TMDB card never borrows the identity of a shorter Luma title from the sa
   assert.deepEqual(result.items.map(row => [row.tmdb, row.item.id]), [[pick.id, correct.id]]);
 });
 
+test('missing localized overview falls back only to the same TMDB title', async t => {
+  const current = { ...movie, id: 621304, overview: '' };
+  const { ipc } = setup(t, { '/3/movie/621304': url => url.searchParams.get('language') === 'en-US'
+    ? { ...current, overview: 'English overview' } : current });
+  assert.equal((await ipc('tmdb:media-details', 'movie', 621304)).overview, 'English overview');
+});
+
+test('a different TMDB id cannot provide a fallback overview', async t => {
+  const current = { ...movie, id: 621304, overview: '' };
+  const { ipc } = setup(t, { '/3/movie/621304': url => url.searchParams.get('language') === 'en-US'
+    ? { ...current, id: 10, overview: 'Wrong title' } : current });
+  assert.equal((await ipc('tmdb:media-details', 'movie', 621304)).overview, '');
+});
+
 test('movie collection requires exact movie membership and returns its typed parts in release order', async t => {
   const current = { ...movie, id: 969681, title: 'Человек-паук: Новый день', release_date: '2026-07-29' };
   const first = { ...movie, id: 315635, title: 'Человек-паук: Возвращение домой', release_date: '2017-07-05' };
@@ -169,6 +183,40 @@ test('matches an AnimeOn arc inside an aggregate TMDB season by the exact airing
   });
   assert.equal(requests.filter(url => url.pathname.includes('/season/')).length, 1);
   assert.deepEqual(await ipc('tmdb:find', { ...input, animeSeasonStart: Date.parse('2026-10-05') / 1000 }), { none: true });
+});
+
+test('finds a numbered AnimeOn sequel by its base series and verifies its airing date', async t => {
+  const id = 108465;
+  const { ipc } = setup(t, {
+    '/3/search/tv': { results: [{ id, name: 'Mushoku Tensei', original_name: 'Mushoku Tensei', first_air_date: '2021-01-11', genre_ids: [16] }] },
+    [`/3/tv/${id}`]: { id, images: { logos: [{ iso_639_1: 'en', file_path: '/logo.png' }] }, seasons: [{ season_number: 3, air_date: '2026-04-01' }] },
+    [`/3/tv/${id}/season/3`]: { season_number: 3, episodes: [{ episode_number: 1, air_date: '2026-04-01', still_path: '/episode.jpg' }] }
+  });
+  const input = { name: 'Реинкарнация безработного [ТВ-3]', origin_name: 'Mushoku Tensei III: Isekai Ittara Honki Dasu',
+    year: 2026, type: 7, animeSeasonStart: Date.parse('2026-04-01') / 1000, animeEpisodeCount: 1 };
+  const result = await ipc('tmdb:find', input);
+  assert.equal(result.tmdb, id);
+  assert.equal(result.franchiseLogo, '/logo.png');
+  assert.equal(result.backdrop, '/episode.jpg');
+  assert.deepEqual(await ipc('tmdb:find', { ...input, animeSeasonStart: Date.parse('2026-05-01') / 1000 }), { none: true });
+});
+
+test('resolves numbered localized series with differing premiere dates and a double premiere', async t => {
+  const id = 94664;
+  const title = 'Реинкарнация безработного: История о приключениях в другом мире';
+  const { ipc } = setup(t, {
+    '/3/search/tv': { results: [{ id, name: title, original_name: '無職転生', first_air_date: '2021-01-11', genre_ids: [16] }] },
+    [`/3/tv/${id}`]: { id, images: { logos: [{ iso_639_1: 'en', file_path: '/logo.png' }] }, seasons: [{ season_number: 3, air_date: '2026-07-04' }] },
+    [`/3/tv/${id}/season/3`]: { season_number: 3, episodes: [
+      { episode_number: 1, air_date: '2026-07-04', still_path: '/one.jpg' },
+      { episode_number: 2, air_date: '2026-07-04', still_path: '/two.jpg' }
+    ] }
+  });
+  const result = await ipc('tmdb:find', { name: 'Реинкарнация безработного [ТВ-3]', origin_name: 'Mushoku Tensei III: Isekai Ittara Honki Dasu',
+    aliases: [title + ' 3'], year: 2026, type: 7, animeSeasonStart: Date.parse('2026-07-06') / 1000, animeEpisodeCount: 2 });
+  assert.equal(result.tmdb, id);
+  assert.equal(result.franchiseLogo, '/logo.png');
+  assert.deepEqual(result.episodeStills, { 1: '/one.jpg', 2: '/two.jpg' });
 });
 
 test('only uses a split TMDB season whose episode start verifies the AnimeOn arc', async t => {

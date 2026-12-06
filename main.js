@@ -114,7 +114,20 @@ function kodikBridgeSource() {
   if (kodikBridgeCache) return kodikBridgeCache;
   kodikBridgeCache = `(function(){
     if (window.__lumaKodik || !document.documentElement) return; window.__lumaKodik = 1;
-    let v = null, ready = false;
+    let v = null, ready = false, soundFx = null;
+    function cinemaSound(night, boostValue) {
+      if (!v || !/^blob:/.test(v.currentSrc || '')) return;
+      if ((!soundFx || soundFx.video !== v) && !night && (Number(boostValue) || 1) === 1) return;
+      if (!soundFx || soundFx.video !== v) {
+        const ctx = new AudioContext(), analyser = ctx.createAnalyser(), compressor = ctx.createDynamicsCompressor(), auto = ctx.createGain(), output = ctx.createGain(), limiter = ctx.createDynamicsCompressor();
+        analyser.fftSize = 2048; compressor.threshold.value = -22; compressor.knee.value = 10; compressor.attack.value = .006; compressor.release.value = .35;
+        limiter.threshold.value = -1; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = .003; limiter.release.value = .1;
+        ctx.createMediaElementSource(v).connect(analyser); analyser.connect(compressor); compressor.connect(auto); auto.connect(output); output.connect(limiter); limiter.connect(ctx.destination);
+        soundFx = {video:v,ctx,compressor,auto,output,enabled:false}; const current = soundFx, samples = new Float32Array(analyser.fftSize);
+        setInterval(() => { if (soundFx !== current || !current.enabled || ctx.state !== 'running') return; analyser.getFloatTimeDomainData(samples); let sum=0; for (const x of samples) sum+=x*x; const rms=Math.sqrt(sum/samples.length); if(rms<.008)return; const target=Math.max(.5,Math.min(2,.12/rms)); auto.gain.setTargetAtTime(target,ctx.currentTime,target < auto.gain.value ? .35 : 5); },250);
+      }
+      soundFx.enabled=!!night; soundFx.compressor.ratio.value=night?3:1; soundFx.output.gain.value=Math.max(1,Math.min(2,Number(boostValue)||1))*(night?1.3:1); if(!night)soundFx.auto.gain.setTargetAtTime(1,soundFx.ctx.currentTime,.03); if(soundFx.ctx.state==='suspended')soundFx.ctx.resume().catch(()=>{});
+    }
     document.documentElement.setAttribute('data-luma-kodik', '');
     try {
       const css = new CSSStyleSheet();
@@ -129,7 +142,7 @@ function kodikBridgeSource() {
       const current = Number(choices.find(x => x.classList.contains('current'))?.dataset.quality) || Number((document.querySelector('.fp-quality > span')?.textContent || '').match(/\\d+/)?.[0]) || values[0];
       return values.length > 1 ? { v:current, ls:values } : null;
     };
-    const st = () => v ? { t: v.currentTime || 0, d: v.duration || 0, p: !!v.paused, vol: v.volume, m: !!v.muted, buf: v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0, wait: v.readyState < 3, err: !!v.error, q:quality() } : null;
+    const st = () => v ? { t: v.currentTime || 0, d: v.duration || 0, p: !!v.paused, vol: v.volume, m: !!v.muted, buf: v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0, wait: v.readyState < 3, err: !!v.error, cinemaAudio:/^blob:/.test(v.currentSrc || ''), q:quality() } : null;
     setInterval(() => {
       if (!find()) return;
       const s = st(); if (!s) return;
@@ -143,7 +156,8 @@ function kodikBridgeSource() {
       if (m.c === 'native') { document.documentElement.toggleAttribute('data-luma-native', !!m.v); return; }
       if (!find()) return;
       try {
-        if (m.c === 'set' && m.k === 'quality') { const option = [...document.querySelectorAll('.fp-quality-dropdown [data-quality]')].find(x => Number(x.dataset.quality) === Number(m.v)); if (option) option.click(); }
+        if (m.c === 'cinemaAudio') cinemaSound(m.night, m.boost);
+        else if (m.c === 'set' && m.k === 'quality') { const option = [...document.querySelectorAll('.fp-quality-dropdown [data-quality]')].find(x => Number(x.dataset.quality) === Number(m.v)); if (option) option.click(); }
         else if (m.c === 'toggle') v.paused ? v.play() : v.pause();
         else if (m.c === 'play') v.play();
         else if (m.c === 'pause') v.pause();
@@ -519,6 +533,8 @@ app.whenReady().then(() => {
   session.defaultSession.webRequest.onBeforeRequest({urls:['<all_urls>']}, (d, cb) => {
     let u;try{u=new URL(d.url)}catch{cb({});return;}
     const h=u.hostname.toLowerCase(),p=u.pathname;
+    const cleanStream = require('./lift-stream-guard').cleanLiftStreamUrl(d.url);
+    if (cleanStream) { if (process.env.LIFT_LOG) console.log('[lift] removed promo flag'); cb({ redirectURL: cleanStream }); return; }
     const ad=h==='s.namy.ws'||h==='vuegenesisvue.com'||h.endsWith('.vuegenesisvue.com')||h==='code.moviead55.ru'||h==='mc.yandex.ru'||h==='ad.mail.ru'||h==='s2.sapfir.tv'||h==='aj0453.top'||h.endsWith('.aj0453.top')||((h==='kodikplayer.com'||h.endsWith('.kodikplayer.com'))&&p==='/adsbygoogle.js')||(h.endsWith('yandex.ru')&&(p.startsWith('/watch/')||p.startsWith('/ads/adfox/')))||(h==='vidalak.com'&&p.startsWith('/api/vpaid'))||(h==='ssp.surfy.space'&&p.startsWith('/wrap/vpaid'))||(h==='cdn.jsdelivr.net'&&p.startsWith('/npm/yandex-metrica-watch/'))||(h==='kimberlite.io'&&p.startsWith('/rtb/bid/vast/'))||(h==='ipvertnet.com'&&p.startsWith('/vast3/'))||(h==='adx.stack.bidster.net'&&p.startsWith('/vast/'))||(h==='a.suprion.ru'&&(p.startsWith('/vast/')||p.startsWith('/static/vpaid/')))||(h==='bid.ctv.house'&&p.startsWith('/ads/'))||(h==='ad.moe.video'&&p.startsWith('/vast'))||(h.endsWith('.traffer.net')&&p.startsWith('/code/video-steam'))||(h==='vast.ufouxbwn.com'&&p==='/vast.php')||(h==='franecki.net'&&p.startsWith('/assets/vendor/')&&p.endsWith('.xml'));
     if(ad&&!process.env.LUMA_NO_BLOCK){cb({cancel:true});return;}
     if(win && d.webContentsId===win.webContents.id && kodikManifest(d.url)){
