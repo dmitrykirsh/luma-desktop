@@ -196,7 +196,7 @@ function tvCard(c, i = 0) {
 }
 function tvGuideRow(c){const now=Date.now(),begin=tvGuideBegin(),end=begin+3*3600000,rows=tvEpgRows(c).filter(p=>p[1]>begin&&p[0]<end);return `<div class="tv-guide-row"><button class="tv-guide-channel" data-guide-ch="${esc(c.id)}">${c.logo?`<img loading="lazy" src="${esc(c.logo)}" alt="">`:`<span>${esc((c.name||'?')[0])}</span>`}<b>${esc(c.name)}</b></button><div class="tv-guide-line">${rows.length?rows.map(p=>{const left=Math.max(0,(p[0]-begin)/(end-begin)*100),right=Math.min(100,(p[1]-begin)/(end-begin)*100);return `<button class="tv-guide-show ${p[0]<=now&&p[1]>now?'on':''}" data-guide-ch="${esc(c.id)}" data-guide-start="${p[0]}" style="left:${left}%;width:${Math.max(0,right-left)}%" title="${esc(hm(p[0])+' · '+p[2])}"><span>${esc(p[2])}</span></button>`}).join(''):'<span class="tv-guide-empty">Нет данных программы</span>'}</div></div>`;}
 function tvGuideFeature(c,start){if(TVS.guideSelected!==c.id)TVS.guideSelectedStart=null;TVS.guideSelected=c.id;if(start!=null)TVS.guideSelectedStart=Number(start);const link=state.tvEpgLinks?.[c.id];if(link?.id&&link.cc&&!TVS.worldEpg[link.id]&&!TVS.worldLinkAttempted?.has(link.id)){(TVS.worldLinkAttempted||=new Set()).add(link.id);tvWorldEpgLoad([link.cc]);}const map=$('#tvGuideMap');if(map)map.textContent=state.tvEpgLinks?.[c.id]?.id?'Программа: '+state.tvEpgLinks[c.id].name:'Привязать программу';const title=$('#tvGuideTitle'),sub=$('#tvGuideSubtitle'),logo=$('#tvGuideFeatureLogo');if(!c||!title||!sub)return;const now=tvNowNext(c),chosen=TVS.guideSelectedStart!=null?tvEpgRows(c).find(p=>p[0]===TVS.guideSelectedStart):null,show=chosen||now.now;TVS.guideProgram=show;const reminder=$('#tvGuideReminder');if(reminder){const valid=!!show&&Number(show[0])>Date.now();reminder.disabled=!valid;reminder.textContent=valid&&tvProgramReminderOn(c,show)?'Напоминание включено':'Напомнить за 15 мин';reminder.setAttribute('aria-pressed',String(valid&&tvProgramReminderOn(c,show)));}const label=document.querySelector('.tv-guide-lead > span');if(label)label.textContent=show&&show[0]<=Date.now()&&show[1]>Date.now()?'В эфире':'Передача';title.textContent=show?show[2]:c.name;sub.textContent=show?c.name+' · '+hm(show[0])+'–'+hm(show[1]):'Программа канала пока недоступна';if(logo){logo.innerHTML=c.logo?'<img alt="">':'<b></b>';const img=logo.querySelector('img');if(img){img.onerror=()=>{const fallback=document.createElement('b');fallback.textContent=(c.name||'?')[0];img.replaceWith(fallback);};img.src=c.logo;}else logo.querySelector('b').textContent=(c.name||'?')[0];}}
-function tvOpenEpgLink(ch){if(!ch)return;const previous=document.activeElement,box=document.createElement('div');box.className='epg-link-overlay';box.innerHTML=`<div class="epg-link-dialog"><h2>Программа для ${esc(ch.name)}</h2><p class="hint">Выберите канал, чью телепрограмму показывать. Доступны каналы загруженного списка.</p><input class="epg-link-search" placeholder="Найти канал" aria-label="Найти канал"><div class="epg-link-list"></div><div class="epg-link-actions"><button class="btn ghost" data-reset>Автоматически</button><button class="btn ghost" data-close>Закрыть</button></div></div>`;document.body.append(box);const close=()=>{document.removeEventListener('keydown',key,true);box.remove();previous?.focus({preventScroll:true});},key=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}};document.addEventListener('keydown',key,true);box.querySelector('[data-close]').onclick=close;box.onclick=e=>{if(e.target===box)close()};const set=source=>{state.tvEpgLinks[ch.id]={id:source?.id||'',tvg:source?.tvg||'',name:source?.name||'',cc:source?.cc||'',ts:Date.now()};persist('tvEpgLinks');close();tvGuideRefresh();tvGuideFeature(ch);};box.querySelector('[data-reset]').onclick=()=>set(null);const input=box.querySelector('input'),list=box.querySelector('.epg-link-list'),paint=()=>{const q=input.value.trim().toLocaleLowerCase('ru-RU');list.innerHTML='';const candidates=TVS.channels.filter(c=>c.id!==ch.id&&(!q||c.name.toLocaleLowerCase('ru-RU').includes(q))&&(TVS.epg[tvEpgId(c)]?.length||TVS.worldEpg[c.id]?.length)).slice(0,120);for(const c of candidates){const b=document.createElement('button');b.className='btn ghost';b.textContent=c.name;b.onclick=()=>set(c);list.append(b)}if(!candidates.length)list.textContent='Подходящих каналов с программой нет.'};input.oninput=paint;paint();input.focus();}
+function tvOpenEpgLink(ch){if(!ch)return;const previous=document.activeElement,box=document.createElement('div');box.className='epg-link-overlay';box.innerHTML=`<div class="epg-link-dialog" role="dialog" aria-modal="true" aria-labelledby="epgLinkTitle"><h2 id="epgLinkTitle">Программа для ${esc(ch.name)}</h2><p class="hint">Выберите канал, чью телепрограмму показывать. Доступны каналы загруженного списка.</p><input class="epg-link-search" placeholder="Найти канал" aria-label="Найти канал"><div class="epg-link-list"></div><div class="epg-link-actions"><button class="btn ghost" data-reset>Автоматически</button><button class="btn ghost" data-close>Закрыть</button></div></div>`;document.body.append(box);const close=()=>{document.removeEventListener('keydown',key,true);box.remove();previous?.focus({preventScroll:true});},key=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}};document.addEventListener('keydown',key,true);box.querySelector('[data-close]').onclick=close;box.onclick=e=>{if(e.target===box)close()};const set=source=>{state.tvEpgLinks[ch.id]={id:source?.id||'',tvg:source?.tvg||'',name:source?.name||'',cc:source?.cc||'',ts:Date.now()};persist('tvEpgLinks');close();tvGuideRefresh();tvGuideFeature(ch);};box.querySelector('[data-reset]').onclick=()=>set(null);const input=box.querySelector('input'),list=box.querySelector('.epg-link-list'),paint=()=>{const q=input.value.trim().toLocaleLowerCase('ru-RU');list.innerHTML='';const candidates=TVS.channels.filter(c=>c.id!==ch.id&&(!q||c.name.toLocaleLowerCase('ru-RU').includes(q))&&(TVS.epg[tvEpgId(c)]?.length||TVS.worldEpg[c.id]?.length)).slice(0,120);for(const c of candidates){const b=document.createElement('button');b.className='btn ghost';b.textContent=c.name;b.onclick=()=>set(c);list.append(b)}if(!candidates.length)list.textContent='Подходящих каналов с программой нет.'};input.oninput=paint;paint();input.focus();}
 function tvGuideHTML(list){const begin=tvGuideBegin();return `<div class="tv-guide-head"><div class="tv-guide-feature"><div class="tv-guide-feature-logo" id="tvGuideFeatureLogo"></div><div class="tv-guide-lead"><span>В эфире</span><h2 id="tvGuideTitle">Телепрограмма</h2><p id="tvGuideSubtitle">Выберите канал, чтобы начать просмотр</p></div></div><div class="tv-guide-actions"><button class="pill" id="tvGuideReminder" disabled>Напомнить за 15 мин</button><button class="pill" id="tvGuideMap">Привязать программу</button><button class="pill" data-guide-shift="-6" aria-label="Ранее">‹ Ранее</button><button class="pill" data-guide-shift="now">Сейчас</button><button class="pill" data-guide-shift="6" aria-label="Позже">Позже ›</button><span class="tv-guide-clock">${esc(hm(Date.now()))}</span></div></div><div class="tv-guide"><div class="tv-guide-times"><span>Канал</span><div>${Array.from({length:6},(_,i)=>`<time>${esc(hm(begin+i*1800000))}</time>`).join('')}</div></div><div id="tvGrid">${list.map(tvGuideRow).join('')}</div></div><div id="tvMore"></div>`;}
 function tvWireImgs(root) {
   $$('.tv-logo img', root).forEach((img) => { if (img.dataset.w) return; img.dataset.w = 1; const loaded=()=>img.parentElement?.classList.add('has-logo'); img.onload=loaded; img.onerror=()=>{img.parentElement?.classList.remove('has-logo');img.remove();}; if(img.complete){if(img.naturalWidth)loaded();else img.onerror();} });
@@ -280,7 +280,22 @@ async function tvBrowse(view, alive) {
     const list = tvFiltered();
     $('#tvBody').innerHTML = tvBodyHTML(list);
     tvWireImgs($('#tvBody'));
-    if(TVS.guide){const host=$('#tvBody');const update=e=>{const el=e.target.closest('[data-guide-ch]'),c=el&&TVS.byId.get(el.dataset.guideCh);if(c)tvGuideFeature(c,el.dataset.guideStart);};host.onmouseover=update;host.onfocusin=update;const first=tvFiltered()[0];if(first)tvGuideFeature(first);}
+    const host = $('#tvBody');
+    if (host._guideUpdate) {
+      host.removeEventListener('focusin', host._guideUpdate);
+      host.removeEventListener('mouseover', host._guideUpdate);
+      host._guideUpdate = null;
+    }
+    if (TVS.guide) {
+      host._guideUpdate = e => {
+        const el = e.target.closest('[data-guide-ch]');
+        const c = el && TVS.byId.get(el.dataset.guideCh);
+        if (c) tvGuideFeature(c, el.dataset.guideStart);
+      };
+      host.addEventListener('mouseover', host._guideUpdate);
+      host.addEventListener('focusin', host._guideUpdate);
+      if (list[0]) tvGuideFeature(list[0]);
+    }
     paintMore();
   };
   let shown = 0;
@@ -409,7 +424,16 @@ function tvPaintList() {
       ${tvFavoriteButton(c)}</div>`;
   }).join('') || '<div class="hint" style="padding:18px">Ничего не нашлось</div>';
   tvWireImgs(box);
-  $('.tv-item.cur', box)?.scrollIntoView({ block: 'nearest' });
+  tvRevealCurrentChannel(box);
+}
+
+// On compact windows the list is below the picture. Scroll only its own viewport.
+function tvRevealCurrentChannel(box) {
+  const selected = $('.tv-item.cur', box);
+  if (!selected) return;
+  const item = selected.getBoundingClientRect(), bounds = box.getBoundingClientRect();
+  if (item.top < bounds.top) box.scrollTop += item.top - bounds.top;
+  else if (item.bottom > bounds.bottom) box.scrollTop += item.bottom - bounds.bottom;
 }
 
 function tvPaintInfo(ch) {
@@ -438,7 +462,8 @@ function tvSwitch(id, first) {
   tvFavoriteLabel($('#tvFavBtn'), Boolean(tvFav(id)));
   tvPaintInfo(ch);
   $$('.tv-item', $('#tvList')).forEach((el) => el.classList.toggle('cur', el.dataset.id === id));
-  $('.tv-item.cur', $('#tvList'))?.scrollIntoView({ block: 'nearest' });
+  tvRevealCurrentChannel($('#tvList'));
+  if (!first && matchMedia('(max-width:1180px)').matches && !document.fullscreenElement) $('#main').scrollTop = 0;
   tvStart(ch, 0);
 }
 function tvZap(dir) {

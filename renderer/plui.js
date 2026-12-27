@@ -57,7 +57,7 @@ const PL = (() => {
       <button class="lp-chip" id="lpSleep" data-k="sleep" title="Таймер сна">${IC.timer}</button>
       <button class="lp-chip hidden" id="lpSp" data-k="sp" title="Скорость"></button>
       <button class="lp-chip hidden" id="lpSnd" data-k="snd" title="Озвучка"></button>
-      <button class="lp-chip hidden" id="lpAoSnd" title="Озвучка AnimeOn"></button>
+      <button class="lp-chip hidden" id="lpAoSnd" data-k="ao" title="Озвучка AnimeOn"></button>
       <button class="lp-chip hidden" id="lpRtSnd" title="Другие варианты Rutube"></button>
       <button class="lp-chip hidden" id="lpQ" data-k="q" title="Качество"></button>
       <button class="lp-chip hidden" id="lpCc" data-k="cc" title="Субтитры"></button>
@@ -71,7 +71,6 @@ const PL = (() => {
     $('#plFs').onclick = () => window.lift.win('fs');
     $('#lpFit').onclick = () => { const f = S && S.fit; if (f) send('set', { k: 'fit', v: f.v === 'cover' ? 'contain' : 'cover' }); };
     $$('.lp-chip', row).forEach((b) => { b.onclick = () => (pop === b.dataset.k ? closePop() : openPop(b.dataset.k)); });
-    $('#lpAoSnd').onclick = () => (pop === 'ao' ? closePop() : openPop('ao'));
     $('#lpRtSnd').onclick = () => { const p=playing; if(p?.rutube) chooseRutube(p.d,p.seasons,p.season,p.episode); };
     row.addEventListener('click', (e) => { const b = e.target.closest('button'); if (e.detail > 0 && b && !b.dataset.k) b.blur(); });
   }
@@ -217,7 +216,8 @@ const PL = (() => {
     chip('#lpRtSnd', playing?.rutube ? {} : null, `${IC.snd}<span>${esc(playing?.watch?.voice || 'Варианты')}</span>`, !!playing?.rutube);
     const qb = chip('#lpQ', s.q, s.q ? `<span>${esc(String(s.q.v))}${/^\d+$/.test(String(s.q.v)) ? 'p' : ''}</span>` : '', s.q && s.q.ls.length > 1);
     qb.classList.toggle('hq', !!s.q && qualityHeight(s.q.v) >= 1080);
-    chip('#lpCc', s.cc, s.cc ? `${IC.cc}<span>${esc(s.cc.v === 'Откл' ? 'Откл' : ccShort(s.cc.v))}</span>` : '', s.cc && s.cc.ls.length > 1);
+    const captions = chip('#lpCc', s.cc, s.cc ? `${IC.cc}<span>${esc(s.cc.v === 'Откл' ? 'Откл' : ccShort(s.cc.v))}</span>` : '', s.cc && s.cc.ls.length > 1);
+    captions.title = s.cc?.v && s.cc.v !== 'Откл' ? 'Субтитры · ' + s.cc.v : 'Субтитры';
     $('#lpFit').classList.toggle('hidden', !s.fit);
     if (pop) paintPop();
   }
@@ -302,28 +302,64 @@ const PL = (() => {
   function paintPop() {
     const d = POP[pop], st = popState(pop); if (!st) { closePop(); return; }
     const html = `<h4>${d.title}</h4>` + st.ls.map((v, i) => { const selected = v === st.v || (pop === 'cinema' && v === `Усиление ${Math.round((Number(lsGet('pl.cinemaBoost','1')) || 1)*100)}%`); return `<button class="lp-opt ${selected ? 'on' : ''}" data-i="${i}" aria-pressed="${selected}"><span>${esc(d.label(v))}</span>${IC.check}</button>`; }).join('');
-    const sync = pop === 'cc' && S?.subSync ? `<h4>Синхронизация</h4><div class="lp-sizes"><button class="lp-sz" data-subshift="-0.5" aria-label="Субтитры раньше">−0,5 с</button><button class="lp-sz" data-subshift="reset">${subtitleOffset > 0 ? '+' : ''}${subtitleOffset.toFixed(1)} с</button><button class="lp-sz" data-subshift="0.5" aria-label="Субтитры позже">+0,5 с</button></div>` : '';
-    const extra = pop === 'cc' ? sync + `<h4>Размер</h4><div class="lp-sizes">${SUB_SIZES.map(([k, l]) => `<button class="lp-sz ${k === subSize ? 'on' : ''}" data-sz="${k}">${l}</button>`).join('')}</div><h4>Цвет</h4><div class="lp-sizes">${[['white','Белый'],['yellow','Жёлтый']].map(([k,l])=>`<button class="lp-sz" data-subcolor="${k}">${l}</button>`).join('')}</div><h4>Фон</h4><div class="lp-sizes"><button class="lp-sz" data-subbg="dark">Тёмный</button><button class="lp-sz" data-subbg="none">Без фона</button></div><h4>Расположение</h4><div class="lp-sizes"><button class="lp-sz" data-subpos="bottom">Внизу</button><button class="lp-sz" data-subpos="higher">Выше</button></div><h4>Шрифт</h4><div class="lp-sizes"><button class="lp-sz" data-subfont="default">Обычный</button><button class="lp-sz" data-subfont="serif">С засечками</button></div>` : '';
-    const box = $('#lpPop'); if (cache.pop !== html + extra) { box.innerHTML = html + extra; cache.pop = html + extra; }
+    const sync = pop === 'cc' && S?.subSync ? `<h4>Синхронизация</h4><div class="lp-sizes"><button class="lp-sz" data-subshift="-0.5" aria-label="Субтитры раньше">−0,5 с</button><button class="lp-sz" data-subshift="reset" title="Сбросить задержку">${subtitleOffset > 0 ? '+' : ''}${subtitleOffset.toFixed(1).replace('.', ',')} с</button><button class="lp-sz" data-subshift="0.5" aria-label="Субтитры позже">+0,5 с</button></div>` : '';
+    const options = (label, key, values, active = root().dataset[key]) =>
+      `<h4>${label}</h4><div class="lp-sizes" role="group" aria-label="${label}">` +
+      values.map(([k, title]) => `<button class="lp-sz${k === active ? ' on' : ''}" data-${key}="${k}" aria-pressed="${k === active}">${title}</button>`).join('') + '</div>';
+    const extra = pop === 'cc' ? sync +
+      options('Размер', 'sz', SUB_SIZES, subSize) +
+      options('Цвет', 'subcolor', [['white', 'Белый'], ['yellow', 'Жёлтый']]) +
+      options('Фон', 'subbg', [['dark', 'Тёмный'], ['none', 'Без фона']]) +
+      options('Расположение', 'subpos', [['bottom', 'Внизу'], ['higher', 'Выше']]) +
+      options('Шрифт', 'subfont', [['default', 'Обычный'], ['serif', 'С засечками']]) : '';
+    const box = $('#lpPop');
+    if (cache.pop !== html + extra) {
+      const focused = box.contains(document.activeElement) ? document.activeElement : null;
+      const attr = focused?.getAttributeNames().find(name => name.startsWith('data-'));
+      box.innerHTML = html + extra;
+      cache.pop = html + extra;
+      if (attr) {
+        const value = CSS.escape(focused.getAttribute(attr));
+        box.querySelector(`[${attr}="${value}"]`)?.focus({ preventScroll: true });
+      }
+    }
   }
   function openPop(k) {
     if (!S || !popState(k)) return;
-    pop = k; cache.pop = null; $('#lpPop').classList.remove('hidden'); root().classList.add('pop-open');
-    $$('.lp-chip', row).forEach((b) => b.classList.toggle('open', b.dataset.k === k));
+    pop = k; cache.pop = null;
+    const box = $('#lpPop');
+    box.classList.remove('hidden');
+    root().classList.add('pop-open');
+    for (const b of $$('.lp-chip[data-k]', row)) {
+      b.classList.toggle('open', b.dataset.k === k);
+      b.setAttribute('aria-expanded', String(b.dataset.k === k));
+    }
     paintPop();
-    $('.lp-opt.on', $('#lpPop'))?.scrollIntoView({ block: 'nearest' });
+    const active = $('.lp-opt.on', box) || $('.lp-opt', box);
+    box.scrollTop = 0;
+    active?.scrollIntoView({ block: 'nearest' });
+    if ($('.lp-chip.open', row)?.matches(':focus-visible')) active?.focus({ preventScroll: true });
     poke();
   }
-  function closePop() { pop = null; $('#lpPop').classList.add('hidden'); root().classList.remove('pop-open'); $$('.lp-chip', row).forEach((b) => b.classList.remove('open')); poke(); }
+  function closePop() {
+    const box = $('#lpPop'), trigger = $('.lp-chip.open', row);
+    if (trigger && box.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+    trigger?.setAttribute('aria-expanded', 'false');
+    trigger?.classList.remove('open');
+    pop = null; box.classList.add('hidden'); root().classList.remove('pop-open'); poke();
+  }
+
   $('#lpPop').addEventListener('click', (e) => {
     const shift=e.target.closest('button[data-subshift]');
     if(shift){subtitleOffset=shift.dataset.subshift==='reset'?0:Math.max(-30,Math.min(30,subtitleOffset+Number(shift.dataset.subshift))); if(playing?.isTorr)send('set',{k:'subOffset',v:subtitleOffset});else send('subOffset',{v:subtitleOffset});cache.pop=null;paintPop();return;}
-    const color=e.target.closest('button[data-subcolor]'), bg=e.target.closest('button[data-subbg]');
-    if(color){root().dataset.subcolor=color.dataset.subcolor;lsSet('pl.subcolor',color.dataset.subcolor);return;}
-    if(bg){root().dataset.subbg=bg.dataset.subbg;lsSet('pl.subbg',bg.dataset.subbg);return;}
-    const pos=e.target.closest('button[data-subpos]'), font=e.target.closest('button[data-subfont]');
-    if(pos){root().dataset.subpos=pos.dataset.subpos;lsSet('pl.subpos',pos.dataset.subpos);return;}
-    if(font){root().dataset.subfont=font.dataset.subfont;lsSet('pl.subfont',font.dataset.subfont);return;}
+    const choice = e.target.closest('.lp-sz');
+    if (choice) for (const key of ['subcolor', 'subbg', 'subpos', 'subfont']) {
+      if (!choice.dataset[key]) continue;
+      root().dataset[key] = choice.dataset[key];
+      lsSet('pl.' + key, choice.dataset[key]);
+      paintPop();
+      return;
+    }
     const z = e.target.closest('[data-sz]');
     if (z) { subSize = z.dataset.sz; lsSet('pl.subsize', subSize); applySubSize(); paintPop(); return; }
     const o = e.target.closest('.lp-opt'); if (!o || !pop || !S) return;

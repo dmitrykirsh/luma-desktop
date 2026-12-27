@@ -120,7 +120,7 @@ function trPaint(view, st) {
     $('#trBack',view).onclick = () => back();
     const setup = $('#trInstall, #trStart', view);
     setup.onclick = () => trPrepareServer(view, setup, needInstall);
-    $('#trSetup').onclick = () => go({ name: 'settings' });
+    $('#trSetup').onclick = () => go({ name: 'settings', tab: 'net' });
     return;
   }
 

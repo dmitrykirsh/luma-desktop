@@ -302,7 +302,11 @@ function tmdbTitle(media, identity) {
 async function info(id, summary) {
   if (String(id).startsWith('ao:')) return aoDetails(String(id).slice(3));
   const identity = tmdbIdentity(id);
-  if (!identity) return api('/info/' + id, 600000);
+  if (!identity) {
+    const item = await api('/info/' + id, 600000);
+    if (item?.id == null || Array.isArray(item)) throw new Error('Invalid title details');
+    return item;
+  }
   const details = await window.lift.tmdbMediaDetails(identity.kind, identity.id).catch(() => null);
   const media = details?.id === identity.id && details.title ? details : summary;
   if (media?.id !== identity.id || !media.title) throw new Error('TMDB title unavailable');
@@ -1339,7 +1343,7 @@ async function renderHome(view, _r, alive) {
     tmdbRail('films', { feed: 'top' }, 'rTop'),
     tmdbRail('cartoons', {}, 'rCartoons'),
     (async () => {
-      const anime = await window.lift.aoCatalog({ page: 1, limit: 20, sort: 'popular' }).catch(() => null);
+      const anime = await window.lift.aoCatalog({ page: 1, limit: 20, sort: 'votes' }).catch(() => null);
       if (!alive()) return;
       const items = (anime?.items || []).filter(item => item.slug && item.poster).map(aoListToLuma);
       if (items.length) homeFillRail('rAnime', items);
@@ -2287,24 +2291,32 @@ function startDetailTrailer(view, item, alive) {
   stopDetailTrailer();
   const bg=view.querySelector('.det-bg'), main=$('#main');
   if (!bg || !item.year || optGet('luma.backgroundTrailers','1') === '0' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  let disposed=false, finished=false, frame=null, pending=false, generation=0, timer=null, videoId='';
+  let disposed=false, finished=false, frame=null, pending=false, generation=0, timer=null, videoId='', stopYoutube=null;
   const eligible=()=>!disposed&&alive()&&!document.hidden&&$('#player').classList.contains('hidden')&&$('#trailerModal').classList.contains('hidden');
-  const remove=()=>{generation++;clearTimeout(timer);timer=null;pending=false;if(frame){frame.remove();frame=null;}};
+  const remove=()=>{generation++;clearTimeout(timer);timer=null;pending=false;stopYoutube?.();stopYoutube=null;if(frame){frame.remove();frame=null;}};
   const youtubeBackground=async(attempt)=>{
     const list=await window.lift.trailers({name:item.name,origin:item.origin,year:item.year,anime:item.anime,tmdb:item.tmdb,kind:item.kind}).catch(()=>[]);
     const clip=(list||[]).find(t=>t.src==='youtube'&&/^[\w-]{11}$/.test(t.id||''));
     if(!eligible()||attempt!==generation)return;
     if(!clip){finished=true;return;}
-    try { await window.lift.youtubePrepare(); } catch { finished=true;return; }
-    if(!eligible()||attempt!==generation)return;
-    const guest=document.createElement('webview');frame=guest;guest.className='det-trailer';guest.tabIndex=-1;guest.setAttribute('aria-hidden','true');guest.setAttribute('partition','luma-youtube-trailer');
-    guest.src=`https://www.youtube-nocookie.com/embed/${clip.id}?autoplay=1&mute=1&controls=0&rel=0&playsinline=1`;
-    guest.addEventListener('dom-ready',()=>{if(frame!==guest)return;guest.setAudioMuted(true);guest.executeJavaScript(`new Promise(resolve=>{let count=0;const timer=setInterval(()=>{const v=document.querySelector('video');if(v&&!v.paused&&v.readyState>=2){clearInterval(timer);resolve(true)}else if(++count>100){clearInterval(timer);resolve(false)}},200)})`).then(ready=>{if(frame===guest&&ready)guest.classList.add('ready');}).catch(()=>{});},{once:true});
-    bg.append(guest);
+    stopYoutube = window.playYoutubeTrailer({
+      id: clip.id, background: true,
+      usable: () => eligible() && attempt === generation,
+      loading() {}, loaded() {},
+      mount(guest) {
+        frame = guest;
+        guest.className = 'det-trailer';
+        guest.tabIndex = -1;
+        guest.setAttribute('aria-hidden', 'true');
+        bg.append(guest);
+      },
+      started: guest => guest.classList.add('ready'),
+      failed() { finished = true; frame = null; }
+    });
   };
   const update=()=>{
     if(!eligible()){remove();return;}
-    if(frame||pending||finished||timer)return;
+    if(frame||pending||finished||timer||stopYoutube)return;
     timer=setTimeout(async()=>{
       timer=null;if(!eligible())return;
       pending=true;const attempt=++generation;
@@ -4792,6 +4804,7 @@ function setupSettingsGroups(view) {
   const nav = $('#setNav', view);
   nav.innerHTML = SET_GROUPS.map(([k, t, sub, ic]) => `<button class="set-nav-it" type="button" data-g="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${ic}</svg><span><b>${t}</b><small>${sub}</small></span></button>`).join('');
   const show = (g) => {
+    if (currentRoute?.name === 'settings') currentRoute.tab = g;
     try { localStorage.setItem('luma.setgrp', g); } catch {}
     $$('.set-nav-it', nav).forEach((b) => {const selected=b.dataset.g===g;b.classList.toggle('on',selected);b.setAttribute('aria-pressed',String(selected));});
     secs.forEach((s) => { s.hidden = s.dataset.grp !== g; });
@@ -4808,6 +4821,7 @@ function setupSettingsGroups(view) {
     $('.sx-head', tmdbCard).setAttribute('aria-expanded', 'true');
   }
   let g0 = 'sync'; try { g0 = localStorage.getItem('luma.setgrp') || 'sync'; } catch {}
+  if (currentRoute?.tab && SET_GROUPS.some(([key]) => key === currentRoute.tab)) g0 = currentRoute.tab;
   show(SET_GROUPS.some((x) => x[0] === g0) ? g0 : 'sync');
 }
 function refreshAoLoginButton() {
@@ -4857,7 +4871,7 @@ async function renderSettings(view) {
     <section class="sx" data-g="keys" data-t="AnimeOn" id="aoAuthCard"><button type="button" class="sx-head ao-auth-head" aria-expanded="false" aria-controls="aoAuthBody"><span class="sx-ic">${SXI.key}</span><span class="sx-t"><b>AnimeOn</b><small>Вход нужен для просмотра через плеер AnimeOn 2.0 в Luma.</small></span><span class="status ${aoAuth.connected ? 'ok' : ''}" id="aoAuthStatus">${aoAuth.connected ? `Подключено${aoAuth.name ? ': ' + esc(aoAuth.name) : ''}` : 'Не подключено'}</span><i class="chev" aria-hidden="true"></i></button><div class="sx-body" id="aoAuthBody" hidden><ol class="steps ao-steps"><li><i>1</i><div><b>Откройте сайт AnimeOn</b><span>Зарегистрируйтесь с почтой и паролем, если у вас ещё нет аккаунта.</span><button class="pill" id="aoWebsite" type="button">Открыть сайт AnimeOn ↗</button></div></li><li><i>2</i><div><b>Вернитесь в Luma и войдите</b><span>Введите почту и пароль от аккаунта AnimeOn.</span></div></li></ol><div class="row-btns"><button class="btn primary" id="aoPasswordOpen" aria-expanded="false">${aoAuth.connected ? 'Изменить вход' : 'Войти'}</button><button class="btn ghost${aoAuth.connected ? '' : ' hidden'}" id="aoAuthDisconnect">Выйти</button></div><p class="hint" id="aoAuthMsg">${aoAuth.connected ? 'Аккаунт подключён.' : 'Используйте почту и пароль аккаунта AnimeOn.'}</p></div></section>
     <section class="sx" data-g="keys"><button type="button" class="sx-head" aria-expanded="false" aria-controls="tmdbKeyBody"><span class="sx-ic" aria-hidden="true">${SXI.key}</span><span class="sx-t"><b>TMDB</b><small>Каталог фильмов и сериалов, постеры, описания и фильмографии</small></span><span class="status ${tm.has ? 'ok' : ''}" id="tmStatus">${tm.shared ? 'Общий ключ' : tm.has ? 'Личный ключ' : 'Не подключено'}</span><i class="chev" aria-hidden="true"></i></button><div class="sx-body" id="tmdbKeyBody" hidden>
       <ol class="steps">${steps.map((s, i) => `<li><i>${i + 1}</i><div><b>${esc(s[0])}</b><span>${esc(s[1])}</span>${s[2] ? `<button class="pill" data-ext="${s[2][1]}">${esc(s[2][0])} ↗</button>` : ''}</div></li>`).join('')}</ol>
-      <div class="key-row"><input id="tmKey" type="password" placeholder="${tm.has && !tm.shared ? '•••••••••••••••• (ключ сохранён)' : 'Вставьте ключ сюда'}" spellcheck="false" autocomplete="off">
+      <div class="key-row"><input id="tmKey" type="password" aria-label="Ключ TMDB" placeholder="${tm.has && !tm.shared ? 'Ключ сохранён' : 'Вставьте ключ сюда'}" spellcheck="false" autocomplete="off">
         <button class="pill" id="tmShow">Показать</button>
         <button class="btn primary" id="tmSave">Проверить и сохранить</button>
         ${tm.has && !tm.shared ? '<button class="btn ghost" id="tmDel">Удалить ключ</button>' : ''}</div>
@@ -5100,10 +5114,9 @@ function wireBackup() {
 }
 
 /* ================= трейлеры ================= */
-let trailerOpenSequence = 0;
-let trailerLoadTimer, trailerProbeTimer;
+let trailerOpenSequence = 0, trailerOrigin = null;
+let stopModalYoutube = null;
 function resetTrailerStatus() {
-  clearTimeout(trailerLoadTimer); clearTimeout(trailerProbeTimer);
   $('#tmStatus').hidden = true;
   $('#tmRetry').onclick = null;
 }
@@ -5111,9 +5124,13 @@ async function openTrailer(t) {
   if (!t) return;
   if (document.getElementById('tvPipHolder')) tvStop();
   const request=++trailerOpenSequence;
+  stopModalYoutube?.();
+  stopModalYoutube = null;
   resetTrailerStatus();
   $('#tmYoutube')?.remove(); $('#tmFrame').hidden = false; $('#tmFrame').src = 'about:blank';
+  if ($('#trailerModal').classList.contains('hidden')) trailerOrigin = document.activeElement;
   $('#trailerModal').classList.remove('hidden');
+  $('#tmClose').focus({ preventScroll: true });
   if(t.src==='rutube' && /^[a-f0-9]{32}$/i.test(String(t.id||''))){
     $('#tmFrame').src='about:blank';
     const stream=await window.lift.rutubeStream(t.id).catch(()=>null);
@@ -5122,49 +5139,54 @@ async function openTrailer(t) {
     const page=new URL('trailer-player.html',location.href);page.hash=new URLSearchParams({src:stream}).toString();$('#tmFrame').src=page.href;
   } else if (t.src === 'youtube' && /^[\w-]{11}$/.test(String(t.id || ''))) {
     const status = $('#tmStatus'), message = $('p', status), retry = $('#tmRetry');
-    const unavailable = () => {
-      if (request !== trailerOpenSequence) return;
-      ++trailerOpenSequence;
-      clearTimeout(trailerLoadTimer); clearTimeout(trailerProbeTimer);
-      $('#tmYoutube')?.remove();
-      status.hidden = false;
-      message.textContent = 'Трейлер YouTube сейчас недоступен';
-      retry.hidden = false;
-      retry.onclick = () => openTrailer(t);
-    };
-    message.textContent = 'Загружаем трейлер YouTube…';
-    retry.hidden = true;
-    status.hidden = false;
-    trailerLoadTimer = setTimeout(unavailable, 25000);
-    try { await window.lift.youtubePrepare(); } catch { unavailable(); return; }
-    if (request !== trailerOpenSequence) return;
-    const guest = document.createElement('webview');
-    guest.id = 'tmYoutube';
-    guest.setAttribute('partition', 'luma-youtube-trailer');
-    guest.setAttribute('allowfullscreen', '');
-    guest.src = `https://www.youtube-nocookie.com/embed/${t.id}?autoplay=1&rel=0`;
-    guest.addEventListener('did-finish-load', () => {
-      if (request !== trailerOpenSequence || !guest.getURL().startsWith('https://www.youtube-nocookie.com/embed/')) return;
-      status.hidden = true; // Allow the viewer to press play if autoplay is blocked.
-      const probe = async () => {
-        if (request !== trailerOpenSequence || !guest.isConnected) return;
-        try {
-          const playing = await Promise.race([guest.executeJavaScript("Array.from(document.querySelectorAll('video')).some(v => v.readyState >= 2 && v.currentTime > 0)"), new Promise(resolve => setTimeout(() => resolve(false), 1000))]);
-          if (request !== trailerOpenSequence) return;
-          if (playing) { resetTrailerStatus(); return; }
-        } catch {}
-        if (request === trailerOpenSequence) trailerProbeTimer = setTimeout(probe, 1000);
-      };
-      probe();
-    });
-    guest.addEventListener('did-fail-load', event => {
-      if (event.isMainFrame && event.errorCode !== -3) unavailable();
-    });
     $('#tmFrame').hidden = true;
-    $('.tm-box').append(guest);
+    stopModalYoutube = window.playYoutubeTrailer({
+      id: t.id,
+      usable: () => request === trailerOpenSequence && !$('#trailerModal').classList.contains('hidden'),
+      loading(attempt) {
+        message.textContent = attempt === 1 ? 'Загружаем трейлер YouTube…' : `Повторяем подключение к YouTube… ${attempt} из 3`;
+        retry.hidden = true;
+        status.hidden = false;
+      },
+      mount(guest) {
+        guest.id = 'tmYoutube';
+        guest.setAttribute('allowfullscreen', '');
+        $('.tm-box').append(guest);
+      },
+      loaded() { status.hidden = true; },
+      started: resetTrailerStatus,
+      failed(permanent) {
+        status.hidden = false;
+        message.textContent = permanent ? 'Этот трейлер недоступен для просмотра в приложении' : 'Трейлер YouTube сейчас недоступен';
+        retry.hidden = permanent;
+        retry.onclick = permanent ? null : () => openTrailer(t);
+      }
+    });
   } else $('#tmFrame').src = t.url;
 }
-function closeTrailer() { trailerOpenSequence++; resetTrailerStatus(); $('#trailerModal').classList.add('hidden'); $('#tmYoutube')?.remove(); $('#tmFrame').hidden = false; $('#tmFrame').src = 'about:blank'; }
+function closeTrailer() {
+  trailerOpenSequence++;
+  stopModalYoutube?.();
+  stopModalYoutube = null;
+  resetTrailerStatus();
+  $('#trailerModal').classList.add('hidden');
+  $('#tmYoutube')?.remove();
+  $('#tmFrame').hidden = false;
+  $('#tmFrame').src = 'about:blank';
+  trailerOrigin?.focus?.({ preventScroll: true });
+  trailerOrigin = null;
+}
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Tab' || event.defaultPrevented) return;
+  const overlay = event.target.closest?.('#trailerModal, #rutubeChooser, #tvPlBox, .epg-link-dialog');
+  if (!overlay) return;
+  const controls = $$('button, input, select, iframe, webview', overlay)
+    .filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+  if (controls.length && event.target === (event.shiftKey ? controls[0] : controls.at(-1))) {
+    event.preventDefault();
+    (event.shiftKey ? controls.at(-1) : controls[0]).focus();
+  }
+});
 $('#tmClose').onclick = closeTrailer; $('.tm-back').onclick = closeTrailer;
 
 /* ================= поиск (палитра) ================= */
@@ -5644,17 +5666,17 @@ function wireTvSync() {
     else { msg.className = 'hint bad'; msg.textContent = r.found ? 'Устройства найдены, но обменяться не удалось.' : 'Других устройств группы в сети нет. Включите Luma на ТВ или телефоне.'; }
   };
   const show = (html) => { list.style.display = ''; list.innerHTML = html; };
-  const ERR = { BAD_CODE: 'Код не подошёл: введите код с экрана устройства.', NETWORK: 'Не получилось связаться с устройством. Оно должно быть включено, а Luma открыта на экране «Синхронизация».', FORMAT: 'Код состоит из 4 цифр.', TIMEOUT: 'ТВ не ответил вовремя.', ERR: 'Не получилось синхронизировать.' };
+  const ERR = { BAD_CODE: 'Код не подошёл. Введите код с экрана устройства.', NETWORK: 'Не получилось связаться с устройством. Оно должно быть включено, а Luma открыта на экране «Синхронизация».', FORMAT: 'Код состоит из 4 цифр.', TIMEOUT: 'Устройство не ответило вовремя.', ERR: 'Не получилось синхронизировать.' };
   btn.onclick = async () => {
-    btn.disabled = true; show('<div class="spin"></div>');
+    btn.disabled = true; msg.textContent = ''; msg.className = 'hint'; show('<div class="spin"></div>');
     const tvs = await window.lift.syncScan(); btn.disabled = false;
-    if (!tvs.length) { show('<p class="hint">Телевизоры не нашлись. На ТВ откройте Luma → Настройки → Синхронизация и нажмите «Найти телевизор» ещё раз.</p>'); return; }
-    show(tvs.map((t, i) => `<div class="key-row" style="margin:6px 0"><b style="min-width:200px">${esc(t.name || 'Телевизор')} <small class="hint">${esc(t.ip)}</small></b><input class="tvcode" data-i="${i}" inputmode="numeric" maxlength="4" placeholder="Код с ТВ" style="width:130px"><button class="btn primary tvgo" data-i="${i}">Синхронизировать</button></div>`).join('') + '<p class="hint" id="tvMsg">Введите 4-значный код, который показан на экране ТВ.</p>');
+    if (!tvs.length) { show('<p class="hint">Устройства не найдены. На телевизоре или телефоне откройте Luma → Настройки → Синхронизация. Затем снова нажмите «Подключить новое устройство».</p>'); return; }
+    show(tvs.map((t, i) => `<div class="key-row sync-device"><b id="sync-device-${i}">${esc(t.name || 'Устройство')} <small class="hint">${esc(t.ip)}</small></b><input class="tvcode" data-i="${i}" inputmode="numeric" maxlength="4" placeholder="Код" aria-label="Код устройства" aria-describedby="sync-device-${i}"><button class="btn primary tvgo" data-i="${i}" aria-describedby="sync-device-${i}">Синхронизировать</button></div>`).join('') + '<p class="hint" id="tvMsg" role="status">Введите 4-значный код с экрана устройства.</p>');
     $$('.tvgo', list).forEach((b) => b.onclick = async () => {
       const t = tvs[+b.dataset.i], code = $(`.tvcode[data-i="${b.dataset.i}"]`, list).value;
       const m = $('#tvMsg'); m.className = 'hint'; m.textContent = 'Синхронизируем…'; b.disabled = true;
       const r = await window.lift.syncPush({ ip: t.ip, port: t.port, code }); b.disabled = false;
-      if (r.ok) { await initStore(); await refreshTmdb(); updateBadges(); m.textContent = 'Готово: данные объединены с «' + (r.name || 'ТВ') + '».'; syncToast('Синхронизация с ТВ завершена'); }
+      if (r.ok) { await initStore(); await refreshTmdb(); updateBadges(); m.textContent = 'Данные объединены с устройством «' + (r.name || t.name || t.ip) + '».'; syncToast('Синхронизация завершена'); }
       else { m.className = 'hint bad'; m.textContent = ERR[r.error] || ERR.ERR; }
     });
   };

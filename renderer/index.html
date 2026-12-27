@@ -112,7 +112,7 @@
 
 <button class="pip-return hidden" id="plPipReturn">Вернуться к плееру</button>
 
-<div id="trailerModal" class="hidden">
+<div id="trailerModal" class="hidden" role="dialog" aria-modal="true" aria-label="Трейлер">
   <div class="tm-back"></div>
   <div class="tm-box"><button class="tm-x" id="tmClose" type="button" title="Закрыть трейлер" aria-label="Закрыть трейлер"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="tm-status" id="tmStatus" hidden><p role="status"></p><button id="tmRetry" class="btn ghost" type="button" hidden>Повторить</button></div><iframe id="tmFrame" title="Трейлер" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
 </div>
@@ -136,6 +136,7 @@
 <script src="assets/platform-originals-data.js"></script>
 <script src="platform-originals.js"></script>
 <script src="source-switch.js"></script>
+<script src="youtube-playback.js"></script>
 <script src="app.js"></script>
 <script src="plui.js"></script>
 <script src="torrplay.js"></script>

@@ -69,18 +69,14 @@ function setupImageProxy() {
 let win;
 const headlessTest = isolatedTestData && process.env.LUMA_HEADLESS_TEST === '1';
 let bypass = null;   // обход блокировки TMDB (bypass.js)
-let youtubeBypass, youtubeReady;
-async function prepareYoutube() {
-  if (youtubeReady && youtubeBypass?.dead()) youtubeReady = null;
-  if (!youtubeReady) youtubeReady = (async () => {
-    youtubeBypass = require('./youtube-bypass')({ app, session });
-    await youtubeBypass.start();
-    const ses = session.fromPartition('luma-youtube-trailer');
-    ses.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/*', 'https://www.youtube.com/embed/*'] }, (d, cb) => { d.requestHeaders.Referer = 'https://liftw.ws/'; cb({ requestHeaders: d.requestHeaders }); });
-  })().catch(e => { youtubeReady = null; throw e; });
-  return youtubeReady;
+let youtubeBypass;
+const youtube = () => youtubeBypass ||= require('./youtube-bypass')({ app, session });
+for (const [command, action] of Object.entries({ prepare: 'begin', next: 'next', playing: 'playing', end: 'end' })) {
+  ipcMain.handle('youtube:' + command, event => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return false;
+    return youtube()[action]();
+  });
 }
-ipcMain.handle('youtube:prepare', async () => { await prepareYoutube(); return true; });
 
 // Тема плеера: стили и небольшой скрипт внедряются в страницу плеера сайта (embed), чтобы он выглядел как Luma.
 let themeCache = null;
@@ -258,6 +254,8 @@ async function getJson(url, ttl = 120000, deadline = Infinity) {
   const v = url.startsWith(API + '/')
     ? await apiRequest(url.slice(API.length), { headers: { 'User-Agent': UA, Accept: 'application/json' } }, deadline)
     : await (await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } })).json();
+  // An empty title response must not block a manual retry for ten minutes.
+  if (url.startsWith(API + '/info/') && (v?.id == null || Array.isArray(v))) return v;
   cache.set(url, { t: Date.now(), v });
   return v;
 }
@@ -291,7 +289,7 @@ require('./vkvideo')({ ipcMain });
 require('./diag')({ ipcMain, app, getStore: () => store, tm: tmApi });
 const updater = require('./updater')({ ipcMain, app, getWindow: () => win });
 const tvApi = require('./tv')({ ipcMain, app, protocol, net, dialog, getStore: () => store, saveStore, getWindow: () => win });
-const trailerApi = require('./trailers')({ getJson, tm: tmApi, youtubeFetch: async (url, opts) => { await prepareYoutube(); return youtubeBypass.fetch(url, opts); } });
+const trailerApi = require('./trailers')({ getJson, tm: tmApi, youtubeFetch: (url, opts) => youtube().fetch(url, opts) });
 findTrailers = trailerApi.findTrailers;
 const lbApi = require('./lb')({ ipcMain, safeStorage, getStore: () => store, saveStore, getJson, API, getMainWindow: () => win, tm: tmApi });
 require('./torrents')({ ipcMain, app, net, getWindow: () => win });
@@ -444,8 +442,11 @@ function createWindow() {
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, webviewTag: true, autoplayPolicy: 'no-user-gesture-required' }
   });
+  win.webContents.on('render-process-gone', () => youtubeBypass?.end());
+  win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) youtubeBypass?.end(); });
+  win.webContents.once('destroyed', () => youtubeBypass?.end());
   win.webContents.on('will-attach-webview', (event, prefs, params) => {
-    if (params.partition !== 'luma-youtube-trailer' || !/^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}(?:[?#]|$)/.test(params.src || '')) { event.preventDefault(); return; }
+    if (!youtubeBypass?.canAttach() || params.partition !== 'luma-youtube-trailer' || !/^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}(?:[?#]|$)/.test(params.src || '')) { event.preventDefault(); return; }
     delete prefs.preload; prefs.nodeIntegration = false; prefs.contextIsolation = true; prefs.sandbox = true;
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
@@ -505,8 +506,7 @@ app.whenReady().then(() => {
     try {
       const u = new URL(req.url);
       if (u.hostname !== 'image' || !/^\/vi\/[\w-]{11}\/hqdefault\.jpg$/.test(u.pathname)) return new Response('', {status:400});
-      await prepareYoutube();
-      const response = await youtubeBypass.fetch('https://i.ytimg.com' + u.pathname, {signal:AbortSignal.timeout(10000)});
+      const response = await youtube().fetch('https://i.ytimg.com' + u.pathname, {signal:AbortSignal.timeout(10000)});
       return new Response(await response.arrayBuffer(), {status:response.status, headers:{'content-type':'image/jpeg', 'cache-control':'max-age=86400'}});
     } catch { return new Response('', {status:502}); }
   });

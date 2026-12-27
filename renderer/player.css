@@ -87,7 +87,7 @@ body.fs #player.idle .lp-top:not(:has(:focus-visible)){opacity:0;transform:trans
 .lp-vol:hover input,.lp-vol:focus-within input{width:84px;opacity:1;margin:0 10px 0 2px}
 .lp-vol input[type=range]{-webkit-appearance:none;appearance:none;height:4px;border-radius:2px;background:linear-gradient(90deg,#fff var(--v,70%),rgba(248,249,250,.25) var(--v,70%));outline:none;cursor:pointer}
 .lp-vol input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.5)}
-.lp-time{margin-left:8px;font:500 13px var(--font-body);font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+.lp-time{margin:0 6px 0 8px;font:500 13px var(--font-body);font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
 .lp-time b{color:var(--text);font-weight:600}
 .lp-time i{font-style:normal;margin:0 5px;opacity:.6}
 .lp-chip{height:var(--control-height,36px);padding:0 12px;border-radius:var(--control-radius,10px);display:flex;align-items:center;gap:8px;font:600 12px var(--font-body);color:var(--text);background:rgba(248,249,250,.08);border:1px solid var(--line);transition:background .16s,border-color .16s;white-space:nowrap;min-width:0;max-width:clamp(96px,17vw,200px)}
@@ -103,6 +103,13 @@ body.fs #player.idle .lp-top:not(:has(:focus-visible)){opacity:0;transform:trans
 .lp-chip.open{border-color:var(--focus-ring,#ff8daa)}
 .lp-chip.hq{background:rgba(248,249,250,.14);color:var(--text)}
 #lpSleep{width:var(--control-height,36px);justify-content:center;padding:0;flex:none}
+#lpUpscale,#lpCinema,#lpSp,#lpQ{flex:none}
+#lpCc{min-width:72px}
+.lp-marquee.overflow:not(:hover):not(:focus-within){mask-image:linear-gradient(to right,#000 calc(100% - 12px),transparent)}
+@media(max-width:1180px){
+  .lp-ends{display:none}
+  .lp-chip{padding-inline:8px;gap:6px}
+}
 #player :is(.lp-b,.lp-ib,.lp-chip,.eb,.lp-native-toggle,.lp-skip-segment,#lpVol):focus-visible{outline:2px solid var(--focus-ring,#ff8daa);outline-offset:2px}
 @media(max-width:760px){
   .lp-dock{padding-right:16px;padding-left:16px}
@@ -182,10 +189,11 @@ body.fs .lp-top::before{content:'';position:absolute;left:0;right:0;top:0;height
 .lp-sz{flex:1;height:34px;border-radius:11px;background:rgba(248,249,250,.08);font:600 12.5px var(--font-body);transition:background .2s}
 .lp-sz:hover{background:rgba(248,249,250,.16)}
 .lp-sz.on{background:var(--text);color:#0B0C10}
+#lpPop :is(.lp-sz,.lp-opt):focus-visible{outline:2px solid var(--focus-ring,#ff8daa);outline-offset:1px}
 
 /* торрент-плеер: поток TorrServe играет <video> вместо iframe-плеера сайта */
 #torrVid{position:absolute;inset:0;width:100%;height:100%;background:#000;object-fit:contain}
-.pk-torr{grid-template-columns:repeat(auto-fill,minmax(110px,1fr))}
+.pk-torr{grid-template-columns:repeat(auto-fill,minmax(155px,1fr));grid-auto-rows:max-content;align-content:start}
 .pk-torr .pk-e{min-height:46px;height:auto;padding:10px;white-space:normal;overflow-wrap:anywhere}
 
 .lp-pause-info{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;padding:6% 5% 110px;pointer-events:none;opacity:0;transition:opacity .25s;background:linear-gradient(90deg,rgba(7,8,12,.88),rgba(7,8,12,.52) 42%,rgba(7,8,12,.08) 80%),linear-gradient(0deg,rgba(7,8,12,.7),transparent 40%)}

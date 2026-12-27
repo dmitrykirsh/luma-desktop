@@ -13,7 +13,7 @@ function updBanner() {
     <button class="btn primary" type="button" id="ubGo">${ready ? 'Перезапустить' : 'Обновить'}</button>
     <button class="ub-x" type="button" id="ubLater" aria-label="Напомнить позже" title="Напомнить позже">${ico('x')}</button>`;
   el.classList.remove('hidden');
-  $('#ubGo').onclick = () => (ready ? window.lift.updateInstall() : (go({ name: 'settings' }), window.lift.updateDownload()));
+  $('#ubGo').onclick = () => (ready ? window.lift.updateInstall() : (go({ name: 'settings', tab: 'about' }), window.lift.updateDownload()));
   $('#ubLater').onclick = () => { state.updSkip = s.version; persist('updSkip'); el.classList.add('hidden'); };
 }
 
