@@ -99,7 +99,7 @@
 .tv-prog.now{background:rgba(255,51,102,.14);font-weight:600}
 .tv-prog.now time{color:var(--primary)}
 .tv-prog i{position:absolute;left:0;bottom:0;height:3px;background:var(--accent)}
-.tv-side{position:sticky;top:12px;display:flex;flex-direction:column;height:calc(100vh - 80px);border-radius:20px;background:var(--surface);border:1px solid var(--line);overflow:hidden}
+.tv-side{position:sticky;top:calc(var(--tb) + 12px);display:flex;flex-direction:column;height:calc(100vh - 80px);border-radius:20px;background:var(--surface);border:1px solid var(--line);overflow:hidden}
 .tv-sidehead{display:flex;flex-direction:column;gap:8px;padding:14px;border-bottom:1px solid var(--line)}
 .tv-sidehead .tv-search{min-width:0;width:100%}
 .tv-list{flex:1;overflow-y:auto;padding:8px}
@@ -162,7 +162,8 @@
 .tv-guide-lead h2{margin:4px 0;font-size:20px;font-weight:650;white-space:normal}
 .tv-guide-clock{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
 .tv-guide-feature{gap:12px}
-.tv-guide-feature-logo{width:56px;height:56px;padding:8px;border-radius:8px;background:var(--surface-2)}
+.tv-guide-feature-logo{width:56px;height:56px;padding:8px;border-radius:8px;background:var(--surface-2);grid-template:100% / 100%;overflow:hidden}
+.tv-guide-feature-logo img{width:100%;height:100%;min-width:0;min-height:0}
 .tv-guide-times,.tv-guide-row{min-width:760px;grid-template-columns:156px minmax(0,1fr);gap:8px}
 .tv-guide-channel,.tv-guide-line{height:52px;border-radius:8px}
 .tv-guide-channel{position:sticky;left:0;z-index:2;padding:8px;border-color:var(--line);background:var(--surface)}

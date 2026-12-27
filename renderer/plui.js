@@ -91,6 +91,7 @@ const PL = (() => {
 
   /* ---------- состояние от плеера ---------- */
   function onState(s) {
+    if (playing?.transition && SourceSwitch.observe(playing,s)) return;
     const first = !S;
     const wasPaused = S ? S.p : true;
     if (root().classList.contains('native-controls') && S?.q && s.q && qualityHeight(S.q.v) !== qualityHeight(s.q.v) && qualityHeight(s.q.v) > 0) lsSet('pl.quality', qualityHeight(s.q.v));
@@ -127,15 +128,25 @@ const PL = (() => {
         if (lsGet('pl.mute', '0') === '1') send('mute', { v: true });
       }
     }
-    if (!started && s.d > 0) {
+    const transition = playing?.transition;
+    if (transition?.speed && !cache.speedApplied && s.d>0 && s.sp?.ls?.length) {
+      const rate = s.sp.ls.find(value => Number(value)===transition.speed);
+      if (rate!=null && Number(s.sp.v)!==transition.speed) send('set',{k:'speed',v:rate});
+      cache.speedApplied = true;
+    }
+    if (!started && s.d > 0 && !(transition && playing.rutubeFallback && s.wait)) {
       started = true;
       // The initial click must reach the embedded Kodik player so it can
       // create the <video>.  Once it has reported a playable duration, our
       // transparent control surface can safely handle play/pause again.
       root().classList.add('lp-ready');
-      if (resumeAt > 0 && Math.abs(s.t - resumeAt) > 1.5 && resumeAt < s.d - 20) { send('seek', { t: resumeAt }); S.t = resumeAt; }
+      const transfer = playing?.switchAt != null;
+      if (resumeAt > 0 && Math.abs(s.t - resumeAt) > (transfer ? .5 : 1.5) && resumeAt < s.d - (transfer ? 0 : 20)) {
+        send('seek', {t:resumeAt});
+        S.t = resumeAt;
+      }
       resumeAt = 0;
-      if (s.p) send('play');
+      if (s.p && !transition?.paused) send('play');
     }   // человек уже нажал «Смотреть»: сразу играем
     paint();
     if (!seeking) paintTime();
@@ -415,7 +426,7 @@ const PL = (() => {
 
   /* ---------- клавиатура ---------- */
   document.addEventListener('keydown', (e) => {
-    if (!visible() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (SourceSwitch.isOpen() || !visible() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
     const t = e.target; if (t && (t.tagName === 'INPUT' && t.type !== 'range' || t.isContentEditable)) return;
     if (t.closest?.('#player button') && e.key === ' ') return;
     if (t === $('#lpVol') && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)) return;
@@ -437,15 +448,16 @@ const PL = (() => {
   build(); applySubSize(); root().dataset.subcolor=lsGet('pl.subcolor','white');root().dataset.subbg=lsGet('pl.subbg','dark');root().dataset.subpos=lsGet('pl.subpos','bottom');root().dataset.subfont=lsGet('pl.subfont','default');
   return {
     /** Запуск новой серии или фильма: сбрасываем состояние и показываем панели. */
-    open(resume) { subtitleOffset=0;skipKey='';skipTimes=[];skipDone.clear();$('#lpSkipSegment').classList.add('hidden');subLast = null; paintSub(''); S = null; volApplied = false; qualityApplied = false; voiceApplied = false; started = false; resumeAt = resume > 0 ? resume : 0; cache = {}; nextCancelled = false; nextTotal = 0; closePop(); paintNext(null); const p = root(); p.classList.remove('ad', 'noui', 'lp-ready', 'paused-info');$('#lpAoSnd').classList.add('hidden'); $('#lpRtSnd').classList.add('hidden'); $('#lpWait').classList.remove('on'); $('.lp-prog').style.width = '0'; $('.lp-buf').style.width = '0'; $('#lpT').textContent = '0:00'; $('#lpD').textContent = '0:00'; poke(); },
-    close() { skipKey='';skipTimes=[];$('#lpSkipSegment').classList.add('hidden');clearTimeout(idleT); clearTimeout(sleepTimer); sleepDeadline=0; root().classList.remove('paused-info'); $('#lpSleep').classList.remove('on'); closePop(); S = null; document.body.classList.remove('lp-has-next'); },
+    open(resume) { SourceSwitch.begin(playing); subtitleOffset=0;skipKey='';skipTimes=[];skipDone.clear();$('#lpSkipSegment').classList.add('hidden');subLast = null; paintSub(''); S = null; volApplied = false; qualityApplied = false; voiceApplied = false; started = false; resumeAt = resume > 0 ? resume : 0; cache = {}; nextCancelled = false; nextTotal = 0; closePop(); paintNext(null); const p = root(); p.classList.remove('ad', 'noui', 'lp-ready', 'paused-info');$('#lpAoSnd').classList.add('hidden'); $('#lpRtSnd').classList.add('hidden'); $('#lpWait').classList.remove('on'); $('.lp-prog').style.width = '0'; $('.lp-buf').style.width = '0'; $('#lpT').textContent = '0:00'; $('#lpD').textContent = '0:00'; poke(); },
+    close() { SourceSwitch.begin(null); skipKey='';skipTimes=[];$('#lpSkipSegment').classList.add('hidden');clearTimeout(idleT); clearTimeout(sleepTimer); sleepDeadline=0; root().classList.remove('paused-info'); $('#lpSleep').classList.remove('on'); closePop(); S = null; document.body.classList.remove('lp-has-next'); },
     /** Состояние от локального движка (торрент-плеер): прогоняем через тот же конвейер, что состояние плеера сайта. */
     feed(s) { onState(s); },
     /** Карточка «Следующая серия» (торрент-плеер: s — {title, n} или null чтобы скрыть). */
     next(nx) { paintNext(nx); },
     setAd(on) { root().classList.toggle('ad', !!on); if (on) $('#lpWait').classList.remove('on'); },
     /** Последнее известное время и длительность (обновляется 4 раза в секунду). */
-    time() { return S && S.d > 0 ? { t: S.t, d: S.d, p: S.p, wait: !!S.wait, err: !!S.err } : null; },
+    time() { return S && S.d > 0 ? { t: S.t, d: S.d, p: S.p, speed:Number(S.sp?.v) || playing?.transition?.speed || 1, wait: !!S.wait, err: !!S.err } : null; },
+    command: send,
     popOpen: () => !!pop,
     closePop,
     poke,

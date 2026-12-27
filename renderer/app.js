@@ -122,8 +122,8 @@ function migrateDone() {
 // Запись просмотра обязана иметь стабильный идентификатор источника. Для
 // Animeon это slug, для Luma — их числовой id: так «Продолжить» не склеивает
 // разные релизы и возвращает к выбранной озвучке.
-const watchIdFor = (it, source = 'luma', ao = null) => it._aoCanonicalSlug ? `ao:${it._aoCanonicalSlug}` : ao?.slug ? `ao:${ao.slug}` : (String(it.id).startsWith('ao:') ? String(it.id) : it.id);
-const brief = (it, watch = null) => ({ id: watch?.id ?? it.id, routeId: it.id, source: watch?.source || 'luma', voice: watch?.voice || '', aoSlug: watch?.aoSlug || '', rutubeId:watch?.rutubeId || '', vkId:watch?.vkId || '', rutubeDuration:watch?.rutubeDuration || 0, type: it.type, name: it.name, origin_name: it.origin_name, poster: it.poster, year: it.year, kp: it.kp_rating, imdb: it.imdb_rating, shikimori_rating:it.shikimori_rating, quality: it.quality });
+const watchIdFor = (it, source = 'luma', ao = null) => it._aoCanonicalSlug ? `ao:${it._aoCanonicalSlug}` : ao?.slug ? `ao:${ao.slug}` : (String(it.id).startsWith('ao:') ? String(it.id) : (it._sourceTitleId ?? it.id));
+const brief = (it, watch = null) => ({ id: watch?.id ?? it.id, routeId: it._sourceTitleId ?? it.id, source: watch?.source || 'luma', voice: watch?.voice || '', aoSlug: watch?.aoSlug || '', rutubeId:watch?.rutubeId || '', vkId:watch?.vkId || '', rutubeDuration:watch?.rutubeDuration || 0, type: it.type, name: it.name, origin_name: it.origin_name, poster: it.poster, year: it.year, kp: it.kp_rating, imdb: it.imdb_rating, shikimori_rating:it.shikimori_rating, quality: it.quality });
 const voiceKey = v => String(v || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru-RU');
 const findVoice = (available, requested) => (available || []).find(v => voiceKey(v) === voiceKey(requested));
 // Torrent track labels often include additional descriptions, so accept a
@@ -387,7 +387,7 @@ function cardHTML(it, i = 0, opts = {}) {
     <div class="poster${noArtwork ? ' nopic' : ''}">
       ${cardBadges(it, opts)}
       <button class="play card-play" data-card-play aria-label="${playLabel} ${esc(it.name)}" title="${playLabel}">${ico('play')}</button>
-      ${opts.del ? '' : `<button class="card-fav ${isFav(routeId) ? 'on' : ''}" data-card-fav aria-label="${isFav(routeId) ? 'Убрать из избранного' : 'В избранное'}" title="Избранное">${ico('heart')}</button>`}
+      ${opts.del ? '' : `<button class="card-fav ${isFav(routeId) ? 'on' : ''}" data-card-fav aria-pressed="${isFav(routeId)}" aria-label="${isFav(routeId) ? 'Убрать из избранного' : 'В избранное'}" title="Избранное">${ico('heart')}</button>`}
       <span class="poster-mark">${ico([3, 4, 5, 7].includes(Number(it.type)) ? 'tv' : 'film')}</span>
       ${noArtwork ? '' : `<img loading="lazy" src="${esc(image)}"${alternate && alternate !== image ? ` data-alt="${esc(alternate)}"` : ''} alt="">`}
       ${opts.del ? `<button class="del" data-del="${it.id}" title="Убрать">${ico('x')}</button>` : ''}
@@ -567,7 +567,20 @@ document.addEventListener('error', (e) => {
   const alternateAnime = !img.dataset.aoFallback && alternateAnimeArtwork(img.src);
   if (alternateAnime) { img.dataset.aoFallback = '1'; img.src = alternateAnime; return; }
   // картинки TMDB: если прокси не справился, пробуем ещё раз чуть позже
-  if (img.src.startsWith('tmdbimg:') && (img.dataset.retry || 0) < 2) { const n = +(img.dataset.retry || 0) + 1; img.dataset.retry = n; const src = img.src.split('#')[0]; setTimeout(() => { img.src = src + '#r' + n; }, 900 * n); return; }
+  if (img.src.startsWith('tmdbimg:') && (img.dataset.retry || 0) < 2) {
+    // Keep the existing artwork placeholder visible between network retries.
+    if (!img.dataset.retry) {
+      img.style.visibility='hidden';
+      img.addEventListener('load',()=>{img.style.removeProperty('visibility');delete img.dataset.retry;},{once:true});
+    }
+    const n = Number(img.dataset.retry || 0) + 1;
+    img.dataset.retry = n;
+    const failed = img.src;
+    setTimeout(() => {
+      if (img.isConnected && img.src===failed) img.src = failed.split('#')[0] + '#r' + n;
+    },900*n);
+    return;
+  }
   const alt = img.dataset.alt;
   if (alt && !img.dataset.tried) { img.dataset.tried = '1'; img.src = alt; return; }
   const holder = img.closest('.poster, .det-poster');
@@ -584,7 +597,9 @@ document.addEventListener('error', (e) => {
     img.remove(); holder.classList.add('nopic');
   } else if (img.closest('.fposter')) {
     img.outerHTML = `<span class="franchise-empty-poster" aria-hidden="true">${ico('film')}</span>`;
-  } else if (img.closest('.pal-thumb, .pal-ai-poster, .premiere-detail-poster, .character-art, .character-dialog-art, .person .ph')) img.remove();
+  } else if (img.closest('.source-thumb')) {
+    img.outerHTML = '<i aria-hidden="true">'+ico('play')+'</i>';
+  } else if (img.closest('.pal-thumb, .pal-ai-poster, .premiere-detail-poster, .character-art, .character-dialog-art, .person .ph, .source-copy small')) img.remove();
 }, true);
 
 /* ================= роутер ================= */
@@ -2139,6 +2154,11 @@ function seasonsOf(d) {
   const e = d.episodes; if (!e || typeof e !== 'object') return [];
   return Object.keys(e).sort((a, b) => a - b).map((k) => ({ season: k, episodes: [...e[k]].sort((a, b) => a - b) }));   // источник иногда отдаёт серии вперемешку (у «Очень странных дел» 5-й сезон: 8,7,6,…,1,9)
 }
+// Episode zero is often a trailer or special. Keep it selectable and resumable.
+function initialEpisode(d, episodes = []) {
+  if (d._ao || isAnimeTitle(d)) return episodes[0];
+  return episodes.find(e => Number(e) > 0) ?? episodes[0];
+}
 function franchiseCollectionLabel(value) {
   const raw = String(value || '').trim();
   const stem = raw.replace(/\s*\((?:коллекция|collection)\)$|\s+collection$/iu, '').trim();
@@ -2472,6 +2492,7 @@ async function renderDetails(view, route, routeAlive) {
         <div class="det-slogan" style="--i:6"${sloganText() ? '' : ' hidden'}>${esc(sloganText())}</div>
         <div class="row-btns det-btns" style="--i:7">
           ${tmdbPage ? `<button class="btn primary" id="${canCheckLuma ? 'bWatchPending' : 'bWatchSources'}" aria-haspopup="dialog">${ico('play')}Смотреть</button>` : `<button class="btn primary" id="bWatch">${ico('play')}${watchLabel}</button>`}
+          <button class="btn ghost source-switch-trigger" id="bSourceMenu" hidden>Источник</button>
           <button class="btn ghost det-mini" id="bRutube" aria-label="Rutube"><img src="assets/rutube-icon.svg" alt=""><span>Rutube</span></button>
           <button class="btn ghost det-mini" id="bVk" aria-label="VK Видео"><img src="assets/vk-video.svg" alt=""><span>VK Видео</span></button>
           ${canCheckLuma || (rsm && !tmdbPage) ? `<button class="btn ghost det-mini${canCheckLuma ? ' hidden' : ''}" id="bStart" aria-label="С начала">${ico('play')}<span>С начала</span></button>` : ''}
@@ -2670,6 +2691,7 @@ async function renderDetails(view, route, routeAlive) {
     const r = h ? historyResume(h) : resumeInfo(activeWatch().id);
     const label = h?.season ? `Продолжить · ${aoNative ? 'серия ' + h.episode : h.season + '×' + h.episode}${r ? ' · ' + fmtTime(r.t) : ''}` : (r ? 'Продолжить · ' + fmtTime(r.t) : 'Смотреть');
     const b = $('#bWatch', view); if (b) b.innerHTML = ico('play') + label;
+    refreshSourceButton();
   }
   function paintAoSource(c) {
     const row = $('#aoSrcRow'); if (!row || row.dataset.done) return;
@@ -3030,10 +3052,14 @@ async function renderDetails(view, route, routeAlive) {
       const seasonObj = seasons.find((s) => s.season == curSeason) || seasons[0];
       const watch = activeWatch(), watched = activeHistory();
       const seen = state.seen[watch.id + ':' + seasonObj.season] || [];
-      body.innerHTML = `<div class="episode-section"><div class="detail-section-head"><h2>Серии</h2><span class="detail-section-count">${seasonObj.episodes.length} ${plural(seasonObj.episodes.length,'серия','серии','серий')}</span></div>${aoNative && seasons.length === 1 ? '' : `<div class="seasons">${seasons.map((s) => `<button class="pill ${s.season == seasonObj.season ? 'on' : ''}" data-s="${s.season}">Сезон ${s.season}</button>`).join('')}</div>`}<div class="episode-cards">${seasonObj.episodes.map(e => `<button class="episode-card ${seen.includes(String(e)) ? 'seen' : ''} ${isDone(watch.id, seasonObj.season, e) ? 'done' : ''} ${watched && watched.season == seasonObj.season && watched.episode == e ? 'cur' : ''}" data-e="${e}"><span class="episode-image"><span class="episode-placeholder">${e}</span><span class="episode-play">▶</span>${!isDone(watch.id, seasonObj.season, e) && progressPct(watch.id, seasonObj.season, e) ? `<i class="epbar" style="width:${progressPct(watch.id, seasonObj.season, e)}%"></i>` : ''}</span><small class="episode-meta hidden">Серия ${e}</small><b class="episode-name">Серия ${e}</b>${isDone(watch.id, seasonObj.season, e) ? '<span class="episode-state">Просмотрено</span>' : watched && watched.season == seasonObj.season && watched.episode == e ? '<span class="episode-state">Продолжить</span>' : ''}</button>`).join('')}</div></div>`;
+      const episodePct = e => watched && watched.season == seasonObj.season && watched.episode == e
+        ? historyProgressPct(watched) : progressPct(watch.id,seasonObj.season,e);
+      body.innerHTML = `<div class="episode-section"><div class="detail-section-head"><h2>Серии</h2><span class="detail-section-count">${seasonObj.episodes.length} ${plural(seasonObj.episodes.length,'серия','серии','серий')}</span></div>${aoNative && seasons.length === 1 ? '' : `<div class="seasons">${seasons.map((s) => `<button class="pill ${s.season == seasonObj.season ? 'on' : ''}" data-s="${s.season}" aria-pressed="${s.season == seasonObj.season}">Сезон ${s.season}</button>`).join('')}</div>`}<div class="episode-cards">${seasonObj.episodes.map(e => `<button class="episode-card ${seen.includes(String(e)) ? 'seen' : ''} ${isDone(watch.id, seasonObj.season, e) ? 'done' : ''} ${watched && watched.season == seasonObj.season && watched.episode == e ? 'cur' : ''}" data-e="${e}"><span class="episode-image"><span class="episode-placeholder">${e}</span><span class="episode-play" aria-hidden="true">${ico('play')}</span>${!isDone(watch.id, seasonObj.season, e) && episodePct(e) ? `<i class="epbar" style="width:${episodePct(e)}%"></i>` : ''}</span><small class="episode-meta hidden">Серия ${e}</small><b class="episode-name">Серия ${e}</b>${isDone(watch.id, seasonObj.season, e) ? '<span class="episode-state">Просмотрено</span>' : watched && watched.season == seasonObj.season && watched.episode == e ? '<span class="episode-state">Продолжить</span>' : ''}</button>`).join('')}</div></div>`;
       $$('.seasons .pill', body).forEach(button => button.onclick = () => {
+        const refocus = button.matches(':focus-visible');
         route.detailSeason = curSeason = button.dataset.s;
         panels.eps();
+        if (refocus) $('.seasons .pill.on',body)?.focus({preventScroll:true});
       });
       const episodeCards = $$('.episode-card', body);
       if (tmdbPage && playback === d) {
@@ -3276,6 +3302,27 @@ async function renderDetails(view, route, routeAlive) {
   const rememberedSourceOpts = h => !sourceManuallySelected&&h?.source==='vk'&&/^-?\d+_\d+$/.test(h.vkId||'')?{vkVideo:{id:h.vkId}}:!sourceManuallySelected&&h?.source==='rutube'&&/^[a-f0-9]{32}$/i.test(h.rutubeId||'')?{rutubeVideo:{id:h.rutubeId,duration:h.rutubeDuration||0,voice:h.voice||''}}:{};
   const watch = $('#bWatch, #bWatchPending, #bWatchSources', view);
   const restart = $('#bStart', view);
+  const sourceButton = $('#bSourceMenu', view);
+  function refreshSourceButton() {
+    sourceButton.hidden = !SourceSwitch.eligible(d);
+    if (sourceButton.hidden) return;
+    const h = activeHistory();
+    SourceSwitch.label(sourceButton, h?.source || (playback.iframe_uri ? 'luma' : null));
+    sourceButton.onclick = () => {
+      route.autoplay = false;
+      const list = providerSeasons(), history = activeHistory();
+      const s = list.find(x => x.season == curSeason) || list.find(x => x.season == history?.season) || list[0];
+      const episode = s?.episodes.find(e => s.season == history?.season && e == history?.episode) ?? initialEpisode(d,s?.episodes);
+      const sameEpisode = !s || s.season == history?.season && episode == history?.episode;
+      SourceSwitch.open(sourceButton, {
+        d, native:playback, seasons:list, season:s?.season, episode,
+        titleId:history?.id ?? watchIdFor(playback),
+        source:history?.source || (playback.iframe_uri ? 'luma' : null),
+        at:sameEpisode && history ? historyResume(history)?.t : 0
+      });
+    };
+  }
+  refreshSourceButton();
   function startPlayback(fromStart = false) {
     const h = activeHistory();
     const opts = rememberedSourceOpts(h);
@@ -3288,7 +3335,7 @@ async function renderDetails(view, route, routeAlive) {
     const remembered = seasons.find(x => x.season == h?.season && x.episodes.some(e => e == h?.episode));
     const fallback = seasons.find(x => x.season == d._aoCurrentSeason) || seasons[0];
     if (!fromStart && h?.season && !remembered) toast('Сохранённая серия недоступна, открыт первый доступный эпизод');
-    playItem(playback, seasons, remembered?.season || fallback.season, remembered ? h.episode : fallback.episodes[0], opts);
+    playItem(playback, seasons, remembered?.season ?? fallback.season, remembered ? h.episode : initialEpisode(d,fallback.episodes), opts);
   }
   watch.onclick = () => {
     if (watch.id === 'bWatch') startPlayback();
@@ -3299,7 +3346,7 @@ async function renderDetails(view, route, routeAlive) {
     route.autoplay = false;
     const episodeSeasons = providerSeasons(), h = activeHistory();
     const s = episodeSeasons.find(x => x.season == curSeason) || episodeSeasons[0];
-    chooseVideoSource(provider, d, episodeSeasons, s?.season, (h?.season == s?.season ? h?.episode : null) || s?.episodes?.[0]);
+    chooseVideoSource(provider, d, episodeSeasons, s?.season, (h?.season == s?.season ? h?.episode : null) ?? initialEpisode(d,s?.episodes));
   }
   $('#bVk').onclick = () => openProvider('vk');
   $('#bRutube').onclick = () => openProvider('rutube');
@@ -3310,6 +3357,7 @@ async function renderDetails(view, route, routeAlive) {
     if (l.length) openTrailer(l[0]); else toast('Трейлера пока нет');
   };
   const favoriteButton = $('#bFav', view);
+  favoriteButton.addEventListener('luma-favorite-changed',refreshFavorite);
   function refreshFavorite() {
     const favorite = isFav(d.id) || isFav(playback.id);
     favoriteButton.classList.toggle('on', favorite);
@@ -3413,6 +3461,10 @@ async function renderDetails(view, route, routeAlive) {
         return;
       }
       playback = { ...d, id: source.id, iframe_uri: source.iframe_uri, episodes: source.episodes };
+      if (SourceSwitch.eligible(d)) {
+        const previous = state.history.find(h => h.id === d.id || h.id === source.id);
+        playback._sourceTitleId = previous?.id ?? d.id;
+      }
       seasons = seasonsOf(source);
       const saved = activeHistory();
       curSeason = availableSeason(route.detailSeason) || availableSeason(curSeason) || availableSeason(saved?.season) || seasons[0]?.season;
@@ -3475,8 +3527,20 @@ async function openDetailsAndPlay(it) {
 /* ================= запоминание места просмотра ================= */
 const progKey = (id, season, episode) => (season ? `${id}:${season}:${episode}` : String(id));
 const sourceProgressKey=(source,videoId,id,season,episode)=>`${source}~${videoId}~${progKey(id,season,episode)}`;
-function sourceResumeInfo(source,videoId,id,season,episode){const key=sourceProgressKey(source,videoId,id,season,episode),p=state.progress[key];if(p&&p.t>=10&&p.d&&p.t<p.d-45)return p;if(state.sourceHistory[key])return null;const h=state.history.find(x=>String(x.id)===String(id)&&x.source===source&&(source==='vk'?x.vkId===videoId:x.rutubeId===videoId)&&String(x.season??'')===String(season??'')&&String(x.episode??'')===String(episode??''));const old=h?resumeInfo(id,season,episode):null;if(old)state.progress[key]={...old};return old;}
-function rememberSource(source,videoId,d,watch,season,episode){const key=sourceProgressKey(source,videoId,watch.id,season,episode);state.sourceHistory[key]={...brief(d,watch),season,episode,ts:Date.now()};const keys=Object.keys(state.sourceHistory);if(keys.length>400)keys.sort((a,b)=>(state.sourceHistory[a].ts||0)-(state.sourceHistory[b].ts||0)).slice(0,keys.length-400).forEach(k=>delete state.sourceHistory[k]);persist('sourceHistory');}
+function sourceResumeInfo(source,videoId,id,season,episode) {
+  const key=sourceProgressKey(source,videoId,id,season,episode), p=state.progress[key];
+  const entry=state.sourceHistory[key], deleted=Number(state.gone?.['h:'+id]) || 0;
+  if (deleted && deleted>=Math.max(entry?.ts||0,p?.ts||0)) return null;
+  if (p && p.t>=10 && p.d && p.t<p.d-45) return p;
+  if (entry) return null;
+  const h=state.history.find(x=>String(x.id)===String(id) && x.source===source &&
+    (source==='vk'?x.vkId===videoId:x.rutubeId===videoId) &&
+    String(x.season??'')===String(season??'') && String(x.episode??'')===String(episode??''));
+  const old=h?resumeInfo(id,season,episode):null;
+  if (old) state.progress[key]={...old};
+  return old;
+}
+function rememberSource(source,videoId,d,watch,season,episode){const key=sourceProgressKey(source,videoId,watch.id,season,episode);state.sourceHistory[key]={...brief(d,watch),season,episode,ts:Math.max(Date.now(), Number(state.gone?.['h:'+watch.id]||0)+1)};const keys=Object.keys(state.sourceHistory);if(keys.length>400)keys.sort((a,b)=>(state.sourceHistory[a].ts||0)-(state.sourceHistory[b].ts||0)).slice(0,keys.length-400).forEach(k=>delete state.sourceHistory[k]);persist('sourceHistory');}
 const fmtTime = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 // позиция, с которой стоит продолжить (null — смотреть с начала)
 function resumeInfo(id, season, episode) {
@@ -3497,13 +3561,27 @@ function storeProgress(key, t, d) {
   progSaveAt = Date.now(); persist('progress');
 }
 // точное время берём прямо из видео в плеере (через основной процесс), а не ждём сообщений
-async function captureProgress() {
+async function captureProgress(force = false) {
   if (!playing || adActive || playing.kodikPending) return;
   const active = playing;
   const key = active.key;
   const own = PL.time();   // состояние плеера приходит от моста 4 раза в секунду
-  if (own) { if (playing.sourceHistoryPending && !own.p && !own.wait && !own.err && own.t > 0.5) { const pending=playing.sourceHistoryPending; playing.sourceHistoryPending=null; addHistory(playing.d,playing.season,playing.episode,playing.watch); rememberSource(pending.source,pending.id,playing.d,playing.watch,playing.season,playing.episode); } if (Date.now() - progSaveAt > 4000) storeProgress(key, own.t, own.d); return; }
-  if (playing.isTorr) return;
+  if (own) {
+    if (active.transition && !active.transition.confirmed) return;
+    if (active.sourceHistoryPending && !own.wait && !own.err && (active.transition?.confirmed || (!own.p && own.t > 0.5))) {
+      const pending = active.sourceHistoryPending;
+      active.sourceHistoryPending = null;
+      force = true;
+      if (active.transition?.confirmed && own.t<5 && state.progress[key]) {
+        delete state.progress[key]; persist('progress');
+      }
+      addHistory(active.d,active.season,active.episode,active.watch);
+      if (pending.id) rememberSource(pending.source,pending.id,active.d,active.watch,active.season,active.episode);
+    }
+    if (!active.sourceHistoryPending && !own.err && (force || Date.now() - progSaveAt > 4000)) storeProgress(key, own.t, own.d);
+    return;
+  }
+  if (playing.isTorr || active.transition && !active.transition.confirmed) return;
   // У Kodik видео может жить ещё на один iframe глубже: postMessage оттуда
   // не всегда доходит до нашей страницы. Получаем состояние напрямую через
   // main-процесс, чтобы оверлей не оставался на 0:00 / 0:00, и сохраняем
@@ -3512,7 +3590,7 @@ async function captureProgress() {
     const r = await window.lift.playerTime();
     if (r && playing === active) {
       PL.feed(r);
-      if (Date.now() - progSaveAt > 4000) storeProgress(key, r.t, r.d);
+      if (!active.sourceHistoryPending && !r.err && (force || Date.now() - progSaveAt > 4000)) storeProgress(key, r.t, r.d);
     }
   } catch {}
 }
@@ -3535,23 +3613,25 @@ window.addEventListener('message', (e) => {
   if (m.event === 'playerReady') { if (!playing.kodikPending || playing.kodikDirect) $('.pl-loader').classList.add('done'); }
   else if (m.event === 'playerError') {
     if (playing.kodikPending && !playing.kodikDirect) return;
-    if (recoverAnimePlayback(playing)) return;
+    if (recoverAnimePlayback(playing) || SourceSwitch.rollback(playing)) return;
     if (playing?.rutube && !playing.rutubeFallback) {
       playing.rutubeFallback = true;
       const page = new URL('rutube-player.html', window.location.href);
       page.searchParams.set('play', String(playRequestToken));
-      page.hash = new URLSearchParams({ id:playing.watch.rutubeId, duration:String(playing.watch.rutubeDuration || 0), t:String(PL.time()?.t || 0) }).toString();
+      const transfer = playing.transition && !playing.transition.confirmed;
+      const at = transfer ? playing.switchAt : (PL.time()?.t || 0);
+      page.hash = new URLSearchParams({ id:playing.watch.rutubeId, duration:String(playing.watch.rutubeDuration || 0), t:String(transfer ? 0 : at) }).toString();
       $('#lpNativeToggle').classList.remove('hidden');
       $('#plFrame').src = page.href;
-      PL.open(PL.time()?.t || 0);
+      PL.open(at);
       toast('Прямой поток недоступен, включён плеер Rutube');
     } else { $('.pl-loader').classList.add('done'); toast('Не удалось загрузить видео. Попробуйте другой источник.'); }
   }
   else if (m.event === 'adStart') { adActive = true; PL.setAd(true); }
   else if (m.event === 'adStop') { adActive = false; PL.setAd(false); }
-  else if (m.event === 'changeEpisode') onEpisodeChanged(m);
-  else if (m.event === 'viewProgress' && !adActive && !playing.kodikPending && Date.now() - progSaveAt > 4000) storeProgress(playing.key, Number(m.time), Number(m.duration));
-  else if (m.event === 'ended') storeProgress(playing.key, Number(m.duration) || 1e9, Number(m.duration) || 1e9);
+  else if (m.event === 'changeEpisode' && (!playing.transition || playing.transition.confirmed)) onEpisodeChanged(m);
+  else if (m.event === 'viewProgress' && !playing.sourceHistoryPending && !adActive && !playing.kodikPending && Date.now() - progSaveAt > 4000) storeProgress(playing.key, Number(m.time), Number(m.duration));
+  else if (m.event === 'ended' && !playing.sourceHistoryPending) storeProgress(playing.key, Number(m.duration) || 1e9, Number(m.duration) || 1e9);
 });
 
 /* ================= плеер ================= */
@@ -3565,7 +3645,8 @@ function onEpisodeChanged(m) {
   const s = playing.seasons.find((x) => String(x.season) === season);
   if (!s) return;
   const ep = s.episodes.find((e) => String(e) === episode) ?? episode;
-  playing = { ...playing, season: s.season, episode: ep, key: progKey(playing.watch.id, s.season, ep) };
+  playing = { ...playing, season: s.season, episode: ep, key: progKey(playing.watch.id, s.season, ep),
+    switchAt:undefined, transition:null, sourceHistoryPending:null };
   adActive = false; progSaveAt = Date.now();
   addHistory(playing.d, playing.season, playing.episode, playing.watch);
   renderEpsBar();
@@ -3607,21 +3688,50 @@ function showAnimeonAuthGate(title) {
   nativeToggle.classList.remove('on');
   nativeToggle.textContent = 'Интерфейс плеера';
   $('#plTitle').textContent = title;
+  $('#plTitle').title = title;
   $('#plFrame').src = 'about:blank';
   $('.pl-loader').classList.add('done');
   $('#aoAuthGate').classList.remove('hidden');
   $('#aoAuthPasswordGate').focus({preventScroll:true});
 }
+$('#aoAuthGate').onkeydown = event => {
+  if (event.key !== 'Tab') return;
+  event.preventDefault();
+  (document.activeElement === $('#aoAuthPasswordGate') ? $('#aoAuthCloseGate') : $('#aoAuthPasswordGate')).focus();
+};
 $('#aoAuthCloseGate').onclick = () => { $('#aoAuthGate').classList.add('hidden'); closePlayer(); };
 $('#aoAuthPasswordGate').onclick = async () => { $('#aoAuthGate').classList.add('hidden'); await closePlayer(); go({name:'settings',tab:'keys',auth:'password'}); };
 let playRequestToken = 0;
-function chooseVideoSource(provider,d,seasons,season,episode){
-  document.querySelector('#sourceChooser [data-close]')?.click();let chosenSeason=season,chosenEpisode=episode,seq=0;const label=provider==='vk'?'VK Видео':'Rutube',watchId=watchIdFor(d,provider,d._ao),logo=document.querySelector('.det-logo')?.src||'',backdrop=document.querySelector('.det-bg .cine-frame.on')?.src||'';
-  const modal=document.createElement('div');modal.id='sourceChooser';modal.className='source-choose';modal.innerHTML=`<div class="source-panel" role="dialog" aria-modal="true" aria-label="Выбор видео ${esc(label)}"><div class="source-hero"><div class="source-hero-art"></div><div class="source-hero-copy"><span class="source-eyebrow"><img src="${provider==='vk'?'assets/vk-video.svg':'assets/rutube-icon.svg'}" alt="">${esc(label)}</span>${logo?`<img class="source-logo" src="${esc(logo)}" alt="${esc(d.name)}">`:`<h2>${esc(d.name)}</h2>`}<div class="source-filters">${seasons.length?`<select data-season aria-label="Сезон">${seasons.map(x=>`<option value="${esc(x.season)}" ${String(x.season)===String(chosenSeason)?'selected':''}>Сезон ${esc(x.season)}</option>`).join('')}</select><select data-episode aria-label="Серия"></select>`:''}<input data-voice placeholder="Озвучка или студия" aria-label="Озвучка или студия"><button class="btn ghost" data-search>Найти</button></div></div><button type="button" class="source-close" data-close title="Закрыть" aria-label="Закрыть">${ico('x')}</button></div><div class="source-result-head"><h3>Результаты поиска</h3><span data-count role="status"></span></div><div class="source-results"><div class="spin"></div></div></div>`;
-  document.body.append(modal);if(backdrop)modal.querySelector('.source-hero-art').style.backgroundImage=`url("${backdrop.replace(/["\\]/g,'')}")`;const priorFocus=document.activeElement;const onKey=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();}};const close=()=>{document.removeEventListener('keydown',onKey,true);modal.remove();priorFocus?.focus?.();};document.addEventListener('keydown',onKey,true);modal.querySelector('[data-close]').onclick=close;modal.onclick=e=>{if(e.target===modal)close()};
-  const episodeSelect=modal.querySelector('[data-episode]');const fillEpisodes=()=>{if(!episodeSelect)return;const list=seasons.find(x=>String(x.season)===String(chosenSeason))?.episodes||[];if(!list.some(x=>String(x)===String(chosenEpisode)))chosenEpisode=list[0];episodeSelect.innerHTML=list.map(x=>`<option value="${esc(x)}" ${String(x)===String(chosenEpisode)?'selected':''}>Серия ${esc(x)}</option>`).join('')};fillEpisodes();
-  const load=async()=>{const n=++seq,list=modal.querySelector('.source-results');list.innerHTML='<div class="spin"></div>';const title=d._ao?.franchise?.nodes?.find(x=>String(x.id)===String(d._ao.franchise.currentId))?.name||d.name,input={title,episode:chosenEpisode,season:String(d.id).startsWith('ao:')?undefined:chosenSeason,voice:modal.querySelector('[data-voice]').value},data=await (provider==='vk'?window.lift.vkSearch(input):window.lift.rutubeSearch(input)).catch(()=>({error:'NETWORK'}));if(!modal.isConnected||n!==seq)return;modal.querySelector('[data-count]').textContent=data.items?.length ? `${data.items.length} ${plural(data.items.length,'видео','видео','видео')}` : '';if(data.error){list.innerHTML=`<div class="source-error"><p class="hint">${esc(label)} временно недоступен.</p><button class="btn ghost" data-source-retry>Повторить поиск</button></div>`;list.querySelector('[data-source-retry]').onclick=load;return;}if(!data.items?.length){list.innerHTML=`<p class="hint">Подходящие ролики не найдены. Попробуйте изменить озвучку${seasons.length?' или выбрать другую серию':''}.</p>`;return;}list.innerHTML=data.items.map((x,i)=>{const p=sourceResumeInfo(provider,x.id,watchId,chosenSeason,chosenEpisode);return `<button class="source-result" data-i="${i}"><span class="source-thumb">${x.image?`<img src="${esc(x.image)}" alt="">`:'<i>▶</i>'}<span class="source-quality" data-quality="${i}" ${x.quality?'':'hidden'}>${x.quality?'до '+x.quality+'p':''}</span>${x.duration?`<em>${fmtTime(x.duration)}</em>`:''}</span><span class="source-copy"><b>${esc(x.title)}</b><small>${x.channelImage?`<img src="${esc(x.channelImage)}" alt="">`:''}${esc(x.channel||'Канал не указан')} · ${esc(label)}${x.extra?' · Другой формат':''}${x.ambiguous?' · Уточните название':''}</small>${p?`<strong>Продолжить · ${fmtTime(p.t)}</strong>`:''}</span></button>`}).join('');list.onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;const x=data.items[Number(b.dataset.i)];close();playItem(d,seasons,chosenSeason,chosenEpisode,provider==='vk'?{vkVideo:x}:{rutubeVideo:x});};if(provider==='rutube'){let cursor=0;Promise.all(Array.from({length:Math.min(3,data.items.length)},async()=>{while(cursor<data.items.length&&modal.isConnected&&n===seq){const i=cursor++,q=await window.lift.rutubeQuality(data.items[i].id).catch(()=>0);if(!modal.isConnected||n!==seq)return;const badge=list.querySelector(`[data-quality="${i}"]`);if(badge&&q){badge.textContent='до '+q+'p';badge.hidden=false;}}}));}};
-  modal.querySelector('[data-search]').onclick=load;modal.querySelector('[data-season]')?.addEventListener('change',e=>{chosenSeason=e.target.value;fillEpisodes();load()});episodeSelect?.addEventListener('change',e=>{chosenEpisode=e.target.value;load()});modal.querySelector('[data-voice]').onkeydown=e=>{if(e.key==='Enter')load();if(e.key==='Escape'){e.stopPropagation();close()}};modal.querySelector('[data-season], [data-voice]').focus({preventScroll:true});load();
+function chooseVideoSource(provider,d,seasons,season,episode,switching=null){
+  document.querySelector('#sourceChooser [data-close]')?.click();let chosenSeason=season,chosenEpisode=episode,seq=0;const label=provider==='vk'?'VK Видео':'Rutube',watchId=switching?.titleId ?? watchIdFor(d,provider,d._ao),logo=document.querySelector('.det-logo')?.src||'',backdrop=document.querySelector('.det-bg .cine-frame.on')?.src||'';
+  const modal=document.createElement('dialog');
+  modal.id='sourceChooser';modal.className='source-choose';
+  modal.setAttribute('aria-label','Выбор видео '+label);
+  modal.innerHTML=`<div class="source-panel"><div class="source-hero"><div class="source-hero-art"></div><div class="source-hero-copy"><span class="source-eyebrow"><img src="${provider==='vk'?'assets/vk-video.svg':'assets/rutube-icon.svg'}" alt="">${esc(label)}</span>${logo?`<img class="source-logo" src="${esc(logo)}" alt="${esc(d.name)}">`:`<h2>${esc(d.name)}</h2>`}<div class="source-filters">${seasons.length?`<select data-season aria-label="Сезон">${seasons.map(x=>`<option value="${esc(x.season)}" ${String(x.season)===String(chosenSeason)?'selected':''}>Сезон ${esc(x.season)}</option>`).join('')}</select><select data-episode aria-label="Серия"></select>`:''}<input data-voice placeholder="Озвучка или студия" aria-label="Озвучка или студия"><button class="btn ghost" data-search>Найти</button></div></div><button type="button" class="source-close" data-close title="Закрыть" aria-label="Закрыть">${ico('x')}</button></div><div class="source-result-head"><h3>Результаты поиска</h3><span data-count role="status"></span></div><div class="source-results"><div class="spin"></div></div></div>`;
+  const priorFocus=document.activeElement;
+  document.body.append(modal);
+  modal.showModal();
+  if(backdrop)modal.querySelector('.source-hero-art').style.backgroundImage=`url("${backdrop.replace(/["\\]/g,'')}")`;
+  const close=(selected=false)=>{
+    modal.close();
+    modal.remove();
+    priorFocus?.focus?.({preventScroll:true});
+    if (selected!==true) switching?.cancel();
+  };
+  modal.oncancel=e=>{e.preventDefault();close()};
+  modal.onkeydown=e=>{
+    e.stopPropagation();
+    if (e.key==='Escape') { e.preventDefault(); close(); }
+  };
+  modal.querySelector('[data-close]').onclick=close;
+  modal.onclick=e=>{if(e.target===modal)close()};
+  const episodeSelect=modal.querySelector('[data-episode]');const fillEpisodes=()=>{if(!episodeSelect)return;const list=seasons.find(x=>String(x.season)===String(chosenSeason))?.episodes||[];if(!list.some(x=>String(x)===String(chosenEpisode)))chosenEpisode=initialEpisode(d,list);episodeSelect.innerHTML=list.map(x=>`<option value="${esc(x)}" ${String(x)===String(chosenEpisode)?'selected':''}>Серия ${esc(x)}</option>`).join('')};fillEpisodes();
+  const load=async()=>{const n=++seq,list=modal.querySelector('.source-results');list.innerHTML='<div class="spin"></div>';const title=d._ao?.franchise?.nodes?.find(x=>String(x.id)===String(d._ao.franchise.currentId))?.name||d.name,input={title,episode:chosenEpisode,season:String(d.id).startsWith('ao:')?undefined:chosenSeason,voice:modal.querySelector('[data-voice]').value};
+    const results=await (provider==='vk'?window.lift.vkSearch(input):window.lift.rutubeSearch(input)).catch(()=>({error:'NETWORK'}));
+    if(!modal.isConnected||n!==seq)return;
+    const data=switching && !input.voice.trim() ? SourceSwitch.recentResults(provider,watchId,chosenSeason,chosenEpisode,results) : results;
+    modal.querySelector('[data-count]').textContent=data.items?.length ? `${data.items.length} ${plural(data.items.length,'видео','видео','видео')}` : '';if(data.error){list.innerHTML=`<div class="source-error"><p class="hint">${esc(label)} временно недоступен.</p><button class="btn ghost" data-source-retry>Повторить поиск</button></div>`;list.querySelector('[data-source-retry]').onclick=load;return;}if(!data.items?.length){list.innerHTML=`<p class="hint">Подходящие ролики не найдены. Попробуйте изменить озвучку${seasons.length?' или выбрать другую серию':''}.</p>`;return;}list.innerHTML=data.items.map((x,i)=>{const p=sourceResumeInfo(provider,x.id,watchId,chosenSeason,chosenEpisode);return `<button class="source-result" data-i="${i}" title="${esc(x.title)}"><span class="source-thumb">${x.image?`<img src="${esc(x.image)}" alt="">`:'<i aria-hidden="true">'+ico('play')+'</i>'}<span class="source-quality" data-quality="${i}" ${x.quality?'':'hidden'}>${x.quality?'до '+x.quality+'p':''}</span>${x.duration?`<em>${fmtTime(x.duration)}</em>`:''}</span><span class="source-copy"><b>${esc(x.title)}</b><small>${x.channelImage?`<img src="${esc(x.channelImage)}" alt="">`:''}${esc(x.channel||'Канал не указан')} · ${esc(label)}${x.extra?' · Другой формат':''}${x.ambiguous?' · Уточните название':''}</small>${x.recent?`<strong>Последний просмотр${p?' · '+fmtTime(p.t):''}</strong>`:p?`<strong>Продолжить · ${fmtTime(p.t)}</strong>`:''}</span></button>`}).join('');list.onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;const x=data.items[Number(b.dataset.i)];close(true);if(switching){switching.select(x,chosenSeason,chosenEpisode);return;}playItem(d,seasons,chosenSeason,chosenEpisode,provider==='vk'?{vkVideo:x}:{rutubeVideo:x});};if(provider==='rutube'){let cursor=0;Promise.all(Array.from({length:Math.min(3,data.items.length)},async()=>{while(cursor<data.items.length&&modal.isConnected&&n===seq){const i=cursor++,q=await window.lift.rutubeQuality(data.items[i].id).catch(()=>0);if(!modal.isConnected||n!==seq)return;const badge=list.querySelector(`[data-quality="${i}"]`);if(badge&&q){badge.textContent='до '+q+'p';badge.hidden=false;}}}));}};
+  modal.querySelector('[data-search]').onclick=load;modal.querySelector('[data-season]')?.addEventListener('change',e=>{chosenSeason=e.target.value;fillEpisodes();load()});episodeSelect?.addEventListener('change',e=>{chosenEpisode=e.target.value;load()});modal.querySelector('[data-voice]').onkeydown=e=>{if(e.key==='Enter')load()};modal.querySelector('[data-season], [data-voice]').focus({preventScroll:true});load();
 }
 function chooseRutube(d, seasons, season, episode) {
   document.querySelector('#rutubeChooser [data-close]')?.click();
@@ -3648,25 +3758,52 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   if (!opts.vkVideo && playing?.vk && playing.d === d && (String(playing.season)!==String(season) || String(playing.episode)!==String(episode))) { chooseVideoSource('vk',d,seasons,season,episode); return; }
   if (!opts.rutubeVideo && playing?.rutube && playing.d === d && (String(playing.season)!==String(season) || String(playing.episode)!==String(episode))) { chooseVideoSource('rutube',d,seasons,season,episode); return; }
   const requestToken = ++playRequestToken;
+  ++apTok;
   if (playing && String(playing.d?.id) !== String(d?.id) && $('#player').classList.contains('pip-away')) {
     await restorePip();
     if (requestToken !== playRequestToken) return;
   }
-  if (opts.rutubeVideo) {
-    const video=opts.rutubeVideo;if(!/^[a-f0-9]{32}$/i.test(String(video.id||'')))return;
-    const watch={id:watchIdFor(d,'rutube',d._ao),source:'rutube',voice:video.voice||'',aoSlug:d._ao?.slug||'',rutubeId:video.id,rutubeDuration:Number(video.duration)||0};
-    const key=sourceProgressKey('rutube',video.id,watch.id,season,episode),resume=opts.fromStart?null:sourceResumeInfo('rutube',video.id,watch.id,season,episode);
-    playing={d,seasons,season,episode,key,watch,ao:d._ao||null,rutube:true,sourceHistoryPending:opts.skipHistory?null:{source:'rutube',id:video.id}};adActive=false;clearInterval(progTimer);document.body.classList.add('playing');
-    const player=$('#player');player.classList.remove('hidden','idle','native-controls');$('#lpNativeToggle').classList.remove('hidden','on');$('#lpNativeToggle').textContent='Интерфейс плеера';$('.pl-loader').classList.remove('done');$('#plTitle').textContent=d.name;
-    const stream=await window.lift.rutubeStream(video.id).catch(()=>null);
-    if(requestToken!==playRequestToken)return;
-    const page=new URL(stream?'stream-player.html':'rutube-player.html',window.location.href);page.searchParams.set('play',String(requestToken));
-    page.hash=stream ? new URLSearchParams({src:stream}).toString() : new URLSearchParams({id:video.id,duration:String(video.duration||0),t:String(resume?.t||0)}).toString();
-    playing.rutubeFallback=!stream;
-    $('#lpNativeToggle').classList.toggle('hidden',!!stream);
-    $('#plFrame').src=page.href;renderEpsBar();PL.open(stream ? (resume?.t||0) : 0);progTimer=setInterval(captureProgress,500);clearTimeout(loaderT);loaderT=setTimeout(()=>$('.pl-loader').classList.add('done'),8000);return;
+  if (opts.rutubeVideo || opts.vkVideo) {
+    const isVk = !!opts.vkVideo;
+    const source = isVk ? 'vk' : 'rutube';
+    const video = opts.vkVideo || opts.rutubeVideo;
+    if (!(isVk ? /^-?\d+_\d+$/ : /^[a-f0-9]{32}$/i).test(String(video.id || ''))) return;
+    const watch = {id:watchIdFor(d,source,d._ao),source,aoSlug:d._ao?.slug || '',
+      ...(isVk ? {vkId:video.id} : {rutubeId:video.id,rutubeDuration:Number(video.duration)||0,voice:video.voice||''})};
+    const key = sourceProgressKey(source,video.id,watch.id,season,episode);
+    const at = opts.switchAt ?? (opts.fromStart ? 0 : sourceResumeInfo(source,video.id,watch.id,season,episode)?.t || 0);
+    playing = {d,seasons,season,episode,key,watch,ao:d._ao||null,[source]:true,video,requestToken,
+      switchAt:opts.switchAt,transition:opts.transition,
+      sourceHistoryPending:opts.skipHistory ? null : {source,id:video.id}};
+    adActive = false;
+    clearInterval(progTimer);
+    document.body.classList.add('playing');
+    $('#player').classList.remove('hidden','idle','native-controls');
+    const toggle = $('#lpNativeToggle');
+    toggle.classList.remove('on');
+    toggle.classList.toggle('hidden',isVk);
+    toggle.textContent='Интерфейс плеера';
+    $('.pl-loader').classList.remove('done');
+    $('#plTitle').textContent=d.name;
+    const stream = 'resolvedStream' in opts ? opts.resolvedStream :
+      await (isVk ? window.lift.vkStream(video.id) : window.lift.rutubeStream(video.id)).catch(()=>null);
+    if (requestToken !== playRequestToken) return;
+    if (!stream && isVk) { await closePlayer(); toast('Не удалось открыть видео VK'); return; }
+    const page = new URL(stream ? 'stream-player.html' : 'rutube-player.html',window.location.href);
+    page.searchParams.set('play',String(requestToken));
+    // During a handoff PL checks the actual duration before seeking. Avoid a
+    // second, unconditional seek by the embedded Rutube player on startup.
+    page.hash = new URLSearchParams(stream ? {src:stream} : {id:video.id,duration:String(video.duration||0),t:String(opts.transition ? 0 : at)}).toString();
+    playing.resolvedStream = stream;
+    playing.rutubeFallback = !stream;
+    toggle.classList.toggle('hidden',!!stream);
+    $('#plFrame').src = page.href;
+    renderEpsBar(); PL.open(stream || opts.transition ? at : 0);
+    progTimer = setInterval(captureProgress,500);
+    clearTimeout(loaderT);
+    loaderT = setTimeout(()=>$('.pl-loader').classList.add('done'),8000);
+    return;
   }
-  if(opts.vkVideo){const video=opts.vkVideo;if(!/^-?\d+_\d+$/.test(String(video.id||'')))return;const watch={id:watchIdFor(d,'vk',d._ao),source:'vk',vkId:video.id,aoSlug:d._ao?.slug||''},key=sourceProgressKey('vk',video.id,watch.id,season,episode),resume=opts.fromStart?null:sourceResumeInfo('vk',video.id,watch.id,season,episode);playing={d,seasons,season,episode,key,watch,ao:d._ao||null,vk:true,sourceHistoryPending:opts.skipHistory?null:{source:'vk',id:video.id}};adActive=false;clearInterval(progTimer);document.body.classList.add('playing');const player=$('#player');player.classList.remove('hidden','idle','native-controls');$('#lpNativeToggle').classList.add('hidden');$('.pl-loader').classList.remove('done');$('#plTitle').textContent=d.name;const stream=await window.lift.vkStream(video.id).catch(()=>null);if(requestToken!==playRequestToken)return;if(!stream){await closePlayer();toast('Не удалось открыть видео VK');return;}const page=new URL('stream-player.html',window.location.href);page.searchParams.set('play',String(requestToken));page.hash=new URLSearchParams({src:stream}).toString();$('#plFrame').src=page.href;renderEpsBar();PL.open(resume?.t||0);progTimer=setInterval(captureProgress,500);clearTimeout(loaderT);loaderT=setTimeout(()=>$('.pl-loader').classList.add('done'),8000);return;}
   let ao = d._ao || null;
   const isAoOnly = String(d.id).startsWith('ao:');
   const mode = d._aoSrc?.mode || 'auto';
@@ -3731,19 +3868,20 @@ async function playItem(d, seasons, season, episode, opts = {}) {
     : d._aoCurrentSeason && d.id !== watch.id && String(season) === d._aoCurrentSeason
       ? state.history.find(h => h.id === d.id && String(h.season) === '1' && String(h.episode) === String(episode)) : null;
   const resume = opts.fromStart ? null : (resumeInfo(watch.id, season, episode) || (legacyHistory ? resumeInfo(legacyHistory.id, legacyHistory.season, episode) : null));
-  const resumeAt = Math.max(resume?.t || 0, opts._resumeAt || 0);
+  const resumeAt = opts.switchAt ?? Math.max(resume?.t || 0, opts._resumeAt || 0);
   let animeFallback = null;
   if (selected === 'animeon2' && !opts.aoVoiceExplicit && (mode !== 'animeon2' || exactReserveVoice)) animeFallback = { ...opts, _skipAnimeon2: true };
   if (selected === 'external' && isAoOnly && mode !== 'animeon2' && !opts._preferLuma) animeFallback = { ...opts, _preferLuma: true };
   playing = {
     d, seasons, season, episode, key, watch, ao, officialSkips, officialDuration, requestToken, animeFallback,
-    reserveStartTime: resumeAt, reserveFallback: selected === 'luma' && reserve && !opts._preferLuma ? aoUrl : ''
+    switchAt: opts.switchAt, transition:opts.transition, reserveStartTime: resumeAt, reserveFallback: selected === 'luma' && reserve && !opts._preferLuma ? aoUrl : ''
   };
   if(d._pauseTmdb && season && episode){const requestPlaying=playing;window.lift.tmdbEpisodeDetail({id:d._pauseTmdb,season,episode}).then(details=>{if(playing===requestPlaying && details)playing.episodeInfo=details;}).catch(()=>{});}
   adActive = false;
   clearInterval(progTimer); progTimer = setInterval(captureProgress, 500);
   document.body.classList.add('playing');
-  addHistory(d, season, episode, watch);
+  if (opts.switchAt != null) playing.sourceHistoryPending = {source:'luma'};
+  else addHistory(d, season, episode, watch);
   const player = $('#player');
   player.classList.remove('hidden', 'idle');
   player.classList.remove('native-controls');
@@ -3767,7 +3905,7 @@ async function playItem(d, seasons, season, episode, opts = {}) {
     url = page.href;
   }
   try { const u = new URL(url); if (selected === 'luma' && season) { u.searchParams.set('season', reserve?.season || season); u.searchParams.set('episode', episode); } if (resumeAt) u.searchParams.set('t', String(Math.floor(resumeAt))); url = u.toString(); } catch {}
-  if (resume) toast('Продолжаем с ' + fmtTime(resume.t));
+  if (resumeAt && (resume || opts.switchAt != null)) toast('Продолжаем с ' + fmtTime(resumeAt));
   const fr = $('#plFrame');
   const requestPlaying=playing;
   requestPlaying.kodikPending=needsKodik;
@@ -3790,7 +3928,7 @@ async function playItem(d, seasons, season, episode, opts = {}) {
   fr.src = url;
   renderEpsBar();
   PL.open(resumeAt);
-  autoplayWatch();
+  if (!opts.transition?.paused) autoplayWatch();
 }
 window.lift.onKodikManifest?.(async ({url,frameUrl}) => {
   if(!playing?.kodikPending || playing.watch?.source!=='external' || playing.kodikResolving || playing.kodikQualityFailed || playing.kodikAborted)return;
@@ -3835,7 +3973,7 @@ let apTok = 0;
 function autoplayWatch() {
   const tok = ++apTok; let n = 0;
   const tick = async () => {
-    if (tok !== apTok || !playing) return;
+    if (tok !== apTok || !playing || SourceSwitch.isOpen()) return;
     const r = await window.lift.playerAutoplay().catch(() => 'err');
     if (r === 'playing' || ++n > 40) return;
     setTimeout(tick, 500);
@@ -3872,7 +4010,9 @@ const CHEV = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
 const SKIP_PREV = '<svg viewBox="0 0 24 24"><path d="M6 5v14M19 5.500v13L9 12z"/></svg>';
 const SKIP_NEXT = '<svg viewBox="0 0 24 24"><path d="M18 5v14M5 5.500v13L15 12z"/></svg>';
 function renderEpsBar() {
+  SourceSwitch.bindPlayer(playing);
   const { d, seasons, season, episode } = playing;
+  $('#plTitle').title = d.name;
   const sourceLabel = { animeon2: 'AnimeOn 2.0', external: 'Резервный плеер', luma: 'Luma', rutube:'Rutube', vk:'VK Видео' }[playing.watch?.source] || '';
   const subtitle = [d.year, TYPES[d.type], sourceLabel].filter(Boolean).join(' · ');
   const box = $('#plEps');
@@ -3912,7 +4052,10 @@ let pkSeason = null;
 const pickerOpen = () => !$('#plPicker').classList.contains('hidden');
 function closePicker() {
   const p = $('#plPicker'); if (p.classList.contains('hidden')) return;
+  const returnFocus = p.contains(document.activeElement);
   p.classList.add('hidden'); $('#plPkBack').classList.add('hidden'); $('#epPick')?.classList.remove('open');
+  $('#epPick')?.setAttribute('aria-expanded','false');
+  if (returnFocus) $('#epPick')?.focus({preventScroll:true});
 }
 function paintPicker() {
   if (playing?.isTorr) {
@@ -3926,10 +4069,13 @@ function paintPicker() {
   const cur = seasons.find((x) => x.season == pkSeason) || seasons[0];
   const seen = state.seen[historyId + ':' + cur.season] || [];
   $('#plPicker').innerHTML = `<div class="pk-head"><b>Выбор серии</b><span>${esc(d.name)}</span></div>
-    ${String(d.id).startsWith('ao:') && seasons.length === 1 ? '' : `<div class="pk-season-nav"><button class="pk-season-arrow" data-season-scroll="-1" aria-label="Предыдущие сезоны">‹</button><div class="pk-seasons">${seasons.map((s) => `<button class="pk-s ${s.season == cur.season ? 'on' : ''}" data-s="${s.season}" aria-pressed="${s.season == cur.season}">Сезон ${s.season}<small>${s.episodes.length}</small></button>`).join('')}</div><button class="pk-season-arrow" data-season-scroll="1" aria-label="Следующие сезоны">›</button></div>`}
+    ${String(d.id).startsWith('ao:') && seasons.length === 1 ? '' : `<div class="pk-season-nav"><button class="pk-season-arrow" data-season-scroll="-1" aria-label="Предыдущие сезоны">${ico('chevl')}</button><div class="pk-seasons">${seasons.map((s) => `<button class="pk-s ${s.season == cur.season ? 'on' : ''}" data-s="${s.season}" aria-pressed="${s.season == cur.season}">Сезон ${s.season}<small>${s.episodes.length}</small></button>`).join('')}</div><button class="pk-season-arrow" data-season-scroll="1" aria-label="Следующие сезоны">${ico('chev')}</button></div>`}
     <div class="pk-summary">${cur.episodes.length} ${plural(cur.episodes.length,'серия','серии','серий')} · Сейчас: ${String(d.id).startsWith('ao:') && seasons.length === 1 ? `серия ${episode}` : `${season} сезон, серия ${episode}`}</div><div class="pk-eps pk-episode-list">${cur.episodes.map((e, i) => {
-      const isCur = cur.season == season && e == episode, fin = isDone(historyId, cur.season, e), pct = fin ? 0 : progressPct(historyId, cur.season, e), watched = seen.includes(String(e)) || fin;
-      return `<button class="pk-e pk-episode ${isCur ? 'cur' : ''} ${watched && !isCur ? 'seen' : ''} ${fin ? 'done' : ''}" data-e="${e}" title="${isCur ? 'Сейчас смотрите' : fin ? 'Досмотрено' : watched ? 'Открывали' : 'Серия ' + e}"><span class="pk-episode-art"><em>▶</em></span><span class="pk-episode-copy"><b>Серия ${e}</b><small>${isCur?'Сейчас смотрите':fin?'Просмотрена':pct?`Просмотрено ${pct}%`:''}</small></span>${pct ? `<i style="width:${pct}%"></i>` : ''}</button>`;
+      const isCur = cur.season == season && e == episode, fin = isDone(historyId, cur.season, e);
+      const clock = isCur && !adActive ? PL.time() : null;
+      const pct = fin ? 0 : clock?.d ? Math.min(100, Math.round(clock.t / clock.d * 100)) : progressPct(historyId, cur.season, e);
+      const watched = seen.includes(String(e)) || fin;
+      return `<button class="pk-e pk-episode ${isCur ? 'cur' : ''} ${watched && !isCur ? 'seen' : ''} ${fin ? 'done' : ''}" data-e="${e}" title="${isCur ? 'Сейчас смотрите' : fin ? 'Досмотрено' : watched ? 'Открывали' : 'Серия ' + e}"><span class="pk-episode-art"><em aria-hidden="true">${ico('play')}</em></span><span class="pk-episode-copy"><b>Серия ${e}</b><small>${isCur?'Сейчас смотрите':fin?'Просмотрена':pct?`Просмотрено ${pct}%`:''}</small></span>${pct ? `<i style="width:${pct}%"></i>` : ''}</button>`;
     }).join('')}</div>`;
   $('.pk-seasons .on', $('#plPicker'))?.scrollIntoView({ block: 'nearest', inline: 'center' });
   $('.pk-e.cur', $('#plPicker'))?.scrollIntoView({ block: 'nearest' });
@@ -3966,13 +4112,24 @@ function paintPicker() {
 function openPicker() {
   if (!playing || (!playing.season && !playing.isTorr)) return;
   pkSeason = playing.season;
+  const trigger = $('#epPick');
+  const keyboard = trigger.matches(':focus-visible');
+  $('#plPicker').classList.remove('hidden'); $('#plPkBack').classList.remove('hidden');
+  trigger.classList.add('open');
+  trigger.setAttribute('aria-expanded','true');
   paintPicker();
-  $('#plPicker').classList.remove('hidden'); $('#plPkBack').classList.remove('hidden'); $('#epPick').classList.add('open');
+  if (keyboard) $('#plPicker .pk-e.cur')?.focus({preventScroll:true});
 }
 $('#plPicker').addEventListener('click', (e) => {
-  const arrow=e.target.closest('[data-season-scroll]');if(arrow){$('.pk-seasons',$('#plPicker'))?.scrollBy({left:Number(arrow.dataset.seasonScroll)*220,behavior:'smooth'});return;}
+  const arrow=e.target.closest('[data-season-scroll]');if(arrow){$('.pk-seasons',$('#plPicker'))?.scrollBy({left:Number(arrow.dataset.seasonScroll)*220,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});return;}
   const sb = e.target.closest('.pk-s'), eb = e.target.closest('.pk-e');
-  if (sb) { pkSeason = sb.dataset.s; paintPicker(); return; }
+  if (sb) {
+    const refocus = sb.matches(':focus-visible');
+    pkSeason = sb.dataset.s;
+    paintPicker();
+    if (refocus) $('.pk-seasons .on',$('#plPicker'))?.focus({preventScroll:true});
+    return;
+  }
   if (eb && playing?.isTorr) { const index=Number(eb.dataset.torr); closePicker(); if(Number.isInteger(index))window.__torrPlayAt?.(index); return; }
   if (eb && playing) { const { d, seasons } = playing; closePicker(); playItem(d, seasons, pkSeason, eb.dataset.e); }
 });
@@ -3984,6 +4141,7 @@ $('#plMiniplayer').onclick=async()=>{if(!playing)return;const r=await window.lif
 $('#plPipReturn').onclick=restorePip;
 window.addEventListener('message',e=>{if(e.data?.lumaPip==='leave'&&playing&&(e.source===window||e.source===$('#plFrame').contentWindow||/^https:\/\/([\w-]+\.)?kodikplayer\.com$/i.test(e.origin)))pipReturned();});
 async function closePlayer() {
+  SourceSwitch.cancel(false);
   const requestToken = ++playRequestToken;
   clearTimeout(loaderT);
   window.lift.playerResolverMute?.(false);
@@ -4008,7 +4166,7 @@ async function closePlayer() {
   document.body.classList.remove('playing');
   clearInterval(progTimer);
   $('#player').classList.add('hidden'); window.lift.win('fs-off');   // окно закрываем сразу, а время считываем из ещё живого видео
-  await captureProgress();
+  await captureProgress(true);
   if (requestToken !== playRequestToken) return;
   PL.close();
   TorrPlay.close();
@@ -4016,7 +4174,7 @@ async function closePlayer() {
   if (currentRoute?.name === 'home' || currentRoute?.name === 'details') render(currentRoute);   // обновим «Остановились на самом интересном» и кнопку «Продолжить»
 }
 let lastEscClose = 0;
-window.lift.onEsc(() => { if (PL.popOpen()) { lastEscClose = Date.now(); PL.closePop(); return; } if (pickerOpen()) { lastEscClose = Date.now(); closePicker(); return; } if (!$('#player').classList.contains('hidden')) { lastEscClose = Date.now(); closePlayer(); } });
+window.lift.onEsc(() => { if (SourceSwitch.cancel()) { lastEscClose = Date.now(); return; } if (PL.popOpen()) { lastEscClose = Date.now(); PL.closePop(); return; } if (pickerOpen()) { lastEscClose = Date.now(); closePicker(); return; } if (!$('#player').classList.contains('hidden')) { lastEscClose = Date.now(); closePlayer(); } });
 $('#plClose').onclick = closePlayer;
 
 /* ================= лайтбокс ================= */
@@ -4393,13 +4551,13 @@ async function renderLists(view, route, alive) {
       if (!alive() || route.tab !== 'find' || !body.isConnected) return;
       body.innerHTML = `<div class="find-wrap wide lists-find-layout">
         <div class="set-card"><h2>Поиск подборок</h2><p class="hint" style="margin:6px 0 14px">Ищет сразу в MDBList и Trakt. Списки там названы по-английски, поэтому русский запрос переводится автоматически. Нажмите на найденный список, чтобы открыть его.</p>
-          <div class="key-row"><input id="lq" placeholder="Например: halloween, film noir, space (можно и по-русски)" spellcheck="false" ${have.mdblist || have.trakt ? '' : 'disabled'}></div>
+          <div class="key-row"><input id="lq" placeholder="Например, космос или детективы" aria-label="Поиск подборок в MDBList и Trakt" spellcheck="false" ${have.mdblist || have.trakt ? '' : 'disabled'}></div>
           <div id="lRes"></div>${have.mdblist || have.trakt ? '' : keyNote(have)}${have.mdblist && have.trakt ? '' : (have.mdblist || have.trakt ? keyNote(have) : '')}</div>
         <div class="set-card"><h2>Искать на Letterboxd</h2><p class="hint" style="margin:6px 0 14px">Русский запрос переводится автоматически. Откроется окно Letterboxd. У каждого найденного списка будет кнопка «+ В Luma»: можно добавить сразу несколько списков, они появятся во вкладке «Сохранённые».</p>
-          <div class="key-row"><input id="lbq" placeholder="Например: halloween, best horror (можно и по-русски)" spellcheck="false"><button class="btn primary" id="lbGo">Искать на Letterboxd ↗</button></div>
+          <div class="key-row"><input id="lbq" placeholder="Например, нуар" aria-label="Поиск на Letterboxd" spellcheck="false"><button class="btn primary" id="lbGo">Искать на Letterboxd ↗</button></div>
           <div class="chips" id="lbRecent">${state.lbRecent.map((q) => `<button class="pill" data-rq="${esc(q)}">${esc(q)}</button>`).join('')}</div></div>
         <div class="set-card"><h2>Или вставьте ссылку на список Letterboxd</h2><p class="hint" style="margin:6px 0 14px">Адрес вида letterboxd.com/пользователь/list/название/ или короткая ссылка boxd.it.</p>
-          <div class="key-row"><input id="lbu" placeholder="https://letterboxd.com/…/list/…/" spellcheck="false"><button class="btn ghost" id="lbOpen">Открыть</button></div><p class="hint bad" id="lbMsg"></p></div></div>`;
+          <div class="key-row"><input id="lbu" aria-label="Ссылка на список Letterboxd" placeholder="https://letterboxd.com/…/list/…/" spellcheck="false"><button class="btn ghost" id="lbOpen">Открыть</button></div><p class="hint bad" id="lbMsg"></p></div></div>`;
       const lq = $('#lq'), res = $('#lRes'), lbq = $('#lbq'), u = $('#lbu');
       let tok = 0;
       const run = async () => {
@@ -4652,13 +4810,21 @@ function setupSettingsGroups(view) {
   let g0 = 'sync'; try { g0 = localStorage.getItem('luma.setgrp') || 'sync'; } catch {}
   show(SET_GROUPS.some((x) => x[0] === g0) ? g0 : 'sync');
 }
+function refreshAoLoginButton() {
+  const button = $('#aoPasswordOpen');
+  const open = !!$('#aoPasswordForm');
+  button.setAttribute('aria-expanded',String(open));
+  button.classList.toggle('primary',!open);
+  button.classList.toggle('ghost',open);
+  button.textContent = open ? 'Скрыть форму' : $('#aoAuthStatus').classList.contains('ok') ? 'Изменить вход' : 'Войти';
+}
 function paintAoAuth(s) {
   if (currentRoute?.name !== 'settings') return;
   const status = $('#aoAuthStatus'), msg = $('#aoAuthMsg'), disconnect = $('#aoAuthDisconnect'), login = $('#aoPasswordOpen');
   if (!status || !msg || !login) return;
   status.textContent = s?.connected ? `Подключено${s.name ? ': ' + s.name : ''}` : 'Не подключено';
   status.classList.toggle('ok', !!s?.connected);
-  login.textContent = s?.connected ? 'Изменить вход' : 'Войти';
+  refreshAoLoginButton();
   disconnect?.classList.toggle('hidden', !s?.connected);
   msg.textContent = s?.connected ? 'Аккаунт подключён.' : 'Используйте почту и пароль аккаунта AnimeOn.';
 }
@@ -4688,7 +4854,7 @@ async function renderSettings(view) {
   view.innerHTML = `<header class="utility-header settings-intro"><h1>Настройки</h1></header>
   <div class="set-layout"><nav class="set-nav" id="setNav" aria-label="Разделы настроек"></nav>
   <div class="set-wrap"><div class="set-pt"><h2 id="setPtT"></h2></div>
-    <section class="sx" data-g="keys" data-t="AnimeOn" id="aoAuthCard"><button type="button" class="sx-head ao-auth-head" aria-expanded="false" aria-controls="aoAuthBody"><span class="sx-ic">${SXI.key}</span><span class="sx-t"><b>AnimeOn</b><small>Вход нужен для просмотра через плеер AnimeOn 2.0 в Luma.</small></span><span class="status ${aoAuth.connected ? 'ok' : ''}" id="aoAuthStatus">${aoAuth.connected ? `Подключено${aoAuth.name ? ': ' + esc(aoAuth.name) : ''}` : 'Не подключено'}</span><i class="chev" aria-hidden="true"></i></button><div class="sx-body" id="aoAuthBody" hidden><ol class="steps ao-steps"><li><i>1</i><div><b>Откройте сайт AnimeOn</b><span>Зарегистрируйтесь с почтой и паролем, если у вас ещё нет аккаунта.</span><button class="pill" id="aoWebsite" type="button">Открыть сайт AnimeOn ↗</button></div></li><li><i>2</i><div><b>Вернитесь в Luma и войдите</b><span>Введите почту и пароль от аккаунта AnimeOn.</span></div></li></ol><div class="row-btns"><button class="btn primary" id="aoPasswordOpen">${aoAuth.connected ? 'Изменить вход' : 'Войти'}</button><button class="btn ghost${aoAuth.connected ? '' : ' hidden'}" id="aoAuthDisconnect">Выйти</button></div><p class="hint" id="aoAuthMsg">${aoAuth.connected ? 'Аккаунт подключён.' : 'Используйте почту и пароль аккаунта AnimeOn.'}</p></div></section>
+    <section class="sx" data-g="keys" data-t="AnimeOn" id="aoAuthCard"><button type="button" class="sx-head ao-auth-head" aria-expanded="false" aria-controls="aoAuthBody"><span class="sx-ic">${SXI.key}</span><span class="sx-t"><b>AnimeOn</b><small>Вход нужен для просмотра через плеер AnimeOn 2.0 в Luma.</small></span><span class="status ${aoAuth.connected ? 'ok' : ''}" id="aoAuthStatus">${aoAuth.connected ? `Подключено${aoAuth.name ? ': ' + esc(aoAuth.name) : ''}` : 'Не подключено'}</span><i class="chev" aria-hidden="true"></i></button><div class="sx-body" id="aoAuthBody" hidden><ol class="steps ao-steps"><li><i>1</i><div><b>Откройте сайт AnimeOn</b><span>Зарегистрируйтесь с почтой и паролем, если у вас ещё нет аккаунта.</span><button class="pill" id="aoWebsite" type="button">Открыть сайт AnimeOn ↗</button></div></li><li><i>2</i><div><b>Вернитесь в Luma и войдите</b><span>Введите почту и пароль от аккаунта AnimeOn.</span></div></li></ol><div class="row-btns"><button class="btn primary" id="aoPasswordOpen" aria-expanded="false">${aoAuth.connected ? 'Изменить вход' : 'Войти'}</button><button class="btn ghost${aoAuth.connected ? '' : ' hidden'}" id="aoAuthDisconnect">Выйти</button></div><p class="hint" id="aoAuthMsg">${aoAuth.connected ? 'Аккаунт подключён.' : 'Используйте почту и пароль аккаунта AnimeOn.'}</p></div></section>
     <section class="sx" data-g="keys"><button type="button" class="sx-head" aria-expanded="false" aria-controls="tmdbKeyBody"><span class="sx-ic" aria-hidden="true">${SXI.key}</span><span class="sx-t"><b>TMDB</b><small>Каталог фильмов и сериалов, постеры, описания и фильмографии</small></span><span class="status ${tm.has ? 'ok' : ''}" id="tmStatus">${tm.shared ? 'Общий ключ' : tm.has ? 'Личный ключ' : 'Не подключено'}</span><i class="chev" aria-hidden="true"></i></button><div class="sx-body" id="tmdbKeyBody" hidden>
       <ol class="steps">${steps.map((s, i) => `<li><i>${i + 1}</i><div><b>${esc(s[0])}</b><span>${esc(s[1])}</span>${s[2] ? `<button class="pill" data-ext="${s[2][1]}">${esc(s[2][0])} ↗</button>` : ''}</div></li>`).join('')}</ol>
       <div class="key-row"><input id="tmKey" type="password" placeholder="${tm.has && !tm.shared ? '•••••••••••••••• (ключ сохранён)' : 'Вставьте ключ сюда'}" spellcheck="false" autocomplete="off">
@@ -4741,7 +4907,7 @@ async function renderSettings(view) {
     </section>
     <section class="sg" data-g="net" id="torrCard"><div class="sl" id="torrSetWrap"></div></section>
     <section class="sg" data-g="sync" data-t="Аккаунт Google" id="driveSync"><p class="sg-d">История, избранное, прогресс серий, подборки, ключи и сохранённый вход AnimeOn хранятся в вашем Google Диске и синхронизируются сами — при запуске, раз в 5 минут и по кнопке, из любой сети, не только домашней.</p><div class="sl"><div id="driveRow"></div></div><p class="hint" id="driveMsg"></p></section>
-    <section class="sg" data-g="sync" data-t="Локальная сеть" id="tvSync"><div class="sl"><div class="sr"><div class="sr-t"><b>Синхронизация без аккаунта</b><small>Без аккаунта: ПК, ТВ и телефон в одной сети обмениваются данными сами, пока в ней остаются. Подключить устройство нужно один раз.</small></div><div class="sr-a"><button class="btn primary" id="syncAll">Синхронизировать сейчас</button><button class="btn ghost" id="tvFind">Подключить новое устройство</button></div></div></div>
+    <section class="sg" data-g="sync" data-t="Локальная сеть" id="tvSync"><div class="sl"><div class="sr"><div class="sr-t"><b>Синхронизация без аккаунта</b><small>Подключите устройства один раз. В одной сети ПК, ТВ и телефон будут обмениваться данными автоматически.</small></div><div class="sr-a"><button class="btn primary" id="syncAll">Синхронизировать сейчас</button><button class="btn ghost" id="tvFind">Подключить новое устройство</button></div></div></div>
       
       <p class="hint" id="syncMsg"></p>
       <div id="tvList" class="bk-box" style="display:none"></div>
@@ -4829,10 +4995,13 @@ export default {
   aoAuthPending.then(s => { if (s && aoStatusNode.isConnected && $('#aoAuthStatus', view) === aoStatusNode) paintAoAuth(s); });
   $('#aoWebsite').onclick = () => window.lift.openExternal('https://animeon.cc/');
   $('#aoPasswordOpen').onclick = async () => {
-    const card=$('#aoAuthCard'),old=$('#aoPasswordForm',card);if(old){old.remove();return;}
+    const card=$('#aoAuthCard'),old=$('#aoPasswordForm',card);
+    if(old){old.remove();refreshAoLoginButton();return;}
     const box=document.createElement('form');box.id='aoPasswordForm';box.className='ao-password-form';
     box.innerHTML=`<div class="key-row"><label class="settings-field">Почта AnimeOn<input type="email" id="aoEmail" autocomplete="off" required></label><label class="settings-field">Пароль<input type="password" id="aoPassword" autocomplete="new-password"></label></div><label class="utility-check"><input type="checkbox" id="aoRemember"> Сохранить данные для следующего входа</label><div class="row-btns"><button type="submit" class="btn primary">Войти</button><button type="button" class="btn ghost hidden" id="aoForget">Удалить сохранённые данные</button></div><p class="hint" id="aoPasswordMsg" role="status">Сохранённые данные защищены на этом компьютере и синхронизируются через подключённый Google Диск.</p>`;
-    $('#aoAuthBody',card).append(box);const email=$('#aoEmail',box),password=$('#aoPassword',box),remember=$('#aoRemember',box),msg=$('#aoPasswordMsg',box),forget=$('#aoForget',box),submit=box.querySelector('[type=submit]');
+    $('#aoAuthBody',card).append(box);
+    refreshAoLoginButton();
+    const email=$('#aoEmail',box),password=$('#aoPassword',box),remember=$('#aoRemember',box),msg=$('#aoPasswordMsg',box),forget=$('#aoForget',box),submit=box.querySelector('[type=submit]');
     const saved=await window.lift.aoSavedLogin().catch(()=>({saved:false}));if(!box.isConnected)return;
     if(saved.saved){email.value=saved.email;password.placeholder='Пароль сохранён';remember.checked=true;forget.classList.remove('hidden');}
     forget.onclick=async()=>{await window.lift.aoForgetLogin();window.lift.driveSync().catch(()=>{});password.value='';password.placeholder='Пароль';remember.checked=false;forget.classList.add('hidden');saved.saved=false;msg.textContent='Сохранённые данные удалены.';};
@@ -4844,7 +5013,8 @@ export default {
       if(result.ok){window.lift.driveSync().catch(()=>{});toast('AnimeOn подключён');renderSettings($('#view'));return;}
       msg.textContent=({INVALID_CREDENTIALS:'Неверная почта или пароль.',RATE_LIMIT:'Слишком много попыток. Попробуйте позже.',STORAGE_UNAVAILABLE:'Не удалось открыть защищённое хранилище Windows.',NETWORK:'Не удалось связаться с AnimeOn. Попробуйте позже.'})[result.error]||'Вход не завершён. Проверьте данные и попробуйте снова.';
     };
-    email.focus();
+    email.focus({preventScroll:true});
+    box.scrollIntoView({block:'nearest'});
   };
   if(currentRoute?.auth==='password') { $('#setNav [data-g=keys]').click(); const head=$('#aoAuthCard .sx-head');if(head?.getAttribute('aria-expanded')!=='true')head?.click();$('#aoPasswordOpen').click(); }
   $('#aoAuthDisconnect').onclick = async () => {
@@ -5364,7 +5534,7 @@ document.addEventListener('click', (e) => {
   }
   const quickFav=e.target.closest('[data-card-fav]'), quickPlay=e.target.closest('[data-card-play]');
   const quickCard=(quickFav || quickPlay)?.closest('.card[data-id]');
-  if(quickCard && quickFav){const item=cardActionItem(quickCard.dataset.id);if(item){const selected=toggleFav(item);quickFav.classList.toggle('on',selected);quickFav.setAttribute('aria-label',selected?'Убрать из избранного':'В избранное');}return;}
+  if(quickCard && quickFav){const item=cardActionItem(quickCard.dataset.id);if(item){const selected=toggleFav(item);quickFav.classList.toggle('on',selected);quickFav.setAttribute('aria-pressed',String(selected));quickFav.setAttribute('aria-label',selected?'Убрать из избранного':'В избранное');}return;}
   if(quickCard && quickPlay){if(playDirectSourceCard(cardActionItem(quickCard.dataset.id)))return;openGridFilm(quickCard.dataset.id,true);return;}
   const c = e.target.closest('.card[data-id]');
   if (c && !c.classList.contains('skel') && !e.target.closest('[data-del]')) { if(playDirectSourceCard(cardActionItem(c.dataset.id)))return;openGridFilm(c.dataset.id);return; }
@@ -5379,6 +5549,7 @@ document.addEventListener('click', (e) => {
   if (g) go({ name: 'section', key: g.dataset.go });
 });
 document.addEventListener('keydown', (e) => {
+  if (SourceSwitch.isOpen()) return;
   if ((e.ctrlKey && e.key.toLowerCase() === 'k') || (e.key === '/' && !$('#palette').offsetParent && document.activeElement.tagName !== 'INPUT')) { e.preventDefault(); openPalette(); return; }
   if (e.key === 'Escape') {
     if (Date.now() - lastEscClose < 400) return;
