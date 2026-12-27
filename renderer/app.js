@@ -4784,6 +4784,7 @@ function wireKeyCard(name) {
 }
 /* разделы настроек: каждый показывает только свои карточки, поэтому страница не превращается в длинную ленту */
 const SET_GROUPS = [
+  ['devices', 'Устройства', 'Телевизоры, лаунчер и загрузки', '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M7 8h4"/>'],
   ['sync', 'Синхронизация', 'Google Диск, Wi-Fi, резервная копия', '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>'],
   ['keys', 'Сервисы', 'AnimeOn, TMDB, оценки', '<path d="M15 7a4 4 0 1 0-3.9 4.9L4 19v2h3v-2h2v-2h2l2.4-2.4A4 4 0 0 0 15 7z"/>'],
   ['net', 'Связь', 'Диагностика и прокси TMDB', '<path d="M5 12.5a10 10 0 0 1 14 0M8 15.5a6 6 0 0 1 8 0M11 18.5a2 2 0 0 1 2 0"/>'],
@@ -4804,6 +4805,11 @@ function setupSettingsGroups(view) {
   const nav = $('#setNav', view);
   nav.innerHTML = SET_GROUPS.map(([k, t, sub, ic]) => `<button class="set-nav-it" type="button" data-g="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${ic}</svg><span><b>${t}</b><small>${sub}</small></span></button>`).join('');
   const show = (g) => {
+    if (g === 'devices') {
+      if (!nav.querySelector('.set-nav-it.on')) show('sync');
+      window.lumaDevicePanel.open();
+      return;
+    }
     if (currentRoute?.name === 'settings') currentRoute.tab = g;
     try { localStorage.setItem('luma.setgrp', g); } catch {}
     $$('.set-nav-it', nav).forEach((b) => {const selected=b.dataset.g===g;b.classList.toggle('on',selected);b.setAttribute('aria-pressed',String(selected));});

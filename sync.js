@@ -59,7 +59,7 @@ module.exports = function initSync({ ipcMain, app, getWindow, backup, reload, ge
       udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       udp.on('message', (msg, rinfo) => {
         if (String(msg).startsWith('LUMA-DISCOVER')) {
-          const g = getGroup(), r = Buffer.from(JSON.stringify({ app: 'luma-desktop', name: name(), port: httpPort, grp: g ? g.id : '', did: did() }));
+          const g = getGroup(), r = Buffer.from(JSON.stringify({ app: 'luma-desktop', protocol: 2, kind: 'desktop', name: name(), port: httpPort, grp: g ? g.id : '', did: did() }));
           udp.send(r, rinfo.port, rinfo.address);
         }
       });
@@ -149,7 +149,8 @@ module.exports = function initSync({ ipcMain, app, getWindow, backup, reload, ge
   const doScan = () => new Promise((resolve) => {
     const found = new Map();
     const s = dgram.createSocket('udp4');
-    s.on('message', (msg, rinfo) => { try { const j = JSON.parse(String(msg)); if ((j.app === 'luma-tv' || j.app === 'luma-desktop') && j.did !== did()) found.set(rinfo.address + ':' + j.port, { ip: rinfo.address, port: j.port, name: j.name, grp: j.grp || '', did: j.did || '' }); } catch {} });
+    s.on('message', (msg, rinfo) => { try { const j = JSON.parse(String(msg)); if ((j.app === 'luma-tv' || j.app === 'luma-desktop' || j.app === 'luma-mobile') && j.did !== did()) found.set(rinfo.address + ':' + j.port, { ip: rinfo.address, port: j.port, name: j.name,
+        kind: ['tv', 'mobile', 'desktop'].includes(j.kind) ? j.kind : j.app === 'luma-desktop' ? 'desktop' : j.app === 'luma-mobile' ? 'mobile' : 'android', grp: j.grp || '', did: j.did || '' }); } catch {} });
     s.on('error', () => resolve([...found.values()]));
     s.bind(0, () => {
       try { s.setBroadcast(true); } catch {}
@@ -205,5 +206,17 @@ module.exports = function initSync({ ipcMain, app, getWindow, backup, reload, ge
   ipcMain.handle('sync:state', () => { const g = getGroup(); return { group: !!g, gid: g ? g.id : '', did: did(), name: name(), last: lastSync, peers: lastPeers }; });
   app.whenReady().then(() => { start(); setTimeout(() => syncAll().catch(() => {}), 6000); setInterval(() => syncAll().catch(() => {}), 5 * 60 * 1000); });
   app.on('before-quit', () => { try { udp && udp.close(); } catch {} try { srv && srv.close(); } catch {} });
-  return { doScan };
+  // A sync endpoint is only a discovery hint. Do not expose group, peer IDs or the sync HTTP port as an ADB address.
+  const discoverDevices = async () => {
+    const mine = new Set(Object.values(os.networkInterfaces()).flat().map(x => x?.address));
+    const seen = new Set(), devices = [];
+    for (const { name, kind, ip, did } of await doScan()) {
+      if (mine.has(ip) || seen.has(did || ip)) continue;
+      seen.add(did || ip);
+      devices.push({ name: String(name || 'Luma').slice(0, 80), kind, host: ip, source: 'luma' });
+      if (devices.length >= 40) break;
+    }
+    return devices;
+  };
+  return { doScan, discoverDevices };
 };

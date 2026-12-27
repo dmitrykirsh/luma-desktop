@@ -307,6 +307,7 @@ const backupApi = require('./backup')({
   }
 });
 const syncApi = require('./sync')({ ipcMain, app, safeStorage, getStore: () => store, saveStore, getWindow: () => win, backup: backupApi, reload: () => { if (win && !win.isDestroyed()) win.webContents.send('sync:applied'); } });
+require('./devices').setup({ ipcMain, app, shell, dialog, net, getWindow: () => win, sync: syncApi });
 driveApi = require('./drive-sync')({ ipcMain, app, shell, safeStorage, getStore: () => store, saveStore, getWindow: () => win, backup: backupApi, reload: () => { if (win && !win.isDestroyed()) win.webContents.send('sync:applied'); } });
 
 // предложить вход Google телевизорам и телефонам в сети: они спросят подтверждение на своём экране

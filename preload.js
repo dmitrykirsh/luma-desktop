@@ -94,6 +94,7 @@ contextBridge.exposeInMainWorld('lift', {
   backupUnlock: (pw) => ipcRenderer.invoke('backup:unlock', pw),
   backupApply: () => ipcRenderer.invoke('backup:apply'),
   backupCancel: () => ipcRenderer.invoke('backup:cancel'),
+  devices: (op, args = {}) => ipcRenderer.invoke('devices:request', op, args),
   syncScan: () => ipcRenderer.invoke('sync:scan'),
   syncAll: () => ipcRenderer.invoke('sync:all'),
   syncState: () => ipcRenderer.invoke('sync:state'),
